@@ -32,13 +32,18 @@ namespace Etherna.Beehive.Helpers
     /// enum binding of the host. Every handler the routes take is a service: the exposed ones record their calls and
     /// answer 200, the other ones are never called
     /// </summary>
-    public sealed class ApiRoutesHostFixture : IAsyncLifetime, IDisposable
+    public sealed class ApiRoutesHostFixture : IAsyncLifetime
     {
         // Fields.
         private WebApplication app = default!;
 
         // Dispose.
-        public void Dispose() => Client.Dispose();
+        public async ValueTask DisposeAsync()
+        {
+            Client.Dispose();
+            await app.StopAsync();
+            await app.DisposeAsync();
+        }
 
         // Properties.
         public Mock<IBeehiveApiHandler> BeehiveHandlerMock { get; } = new() { DefaultValue = DefaultValue.Mock };
@@ -46,13 +51,7 @@ namespace Etherna.Beehive.Helpers
         public Mock<IPinsApiHandler> PinsHandlerMock { get; } = new() { DefaultValue = DefaultValue.Mock };
 
         // Methods.
-        public async Task DisposeAsync()
-        {
-            await app.StopAsync();
-            await app.DisposeAsync();
-        }
-
-        public async Task InitializeAsync()
+        public async ValueTask InitializeAsync()
         {
             var builder = WebApplication.CreateSlimBuilder();
             builder.WebHost.UseUrls("http://127.0.0.1:0");

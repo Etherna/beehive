@@ -71,6 +71,8 @@ namespace Etherna.Beehive.Areas.Api
                         StatusCodes.Status404NotFound, "batch with id not found"),
                     (new PostageBatchNotUsableException("batch x not usable yet on node y"),
                         StatusCodes.Status422UnprocessableEntity, "batch not usable yet or does not exist"),
+                    (new PostageBucketFullException(PostageBatchId.Zero, 42),
+                        StatusCodes.Status402PaymentRequired, "batch is overissued"),
 
                     //the node's reason
                     (new BeeNodeUnavailableException("Node is not ready"),

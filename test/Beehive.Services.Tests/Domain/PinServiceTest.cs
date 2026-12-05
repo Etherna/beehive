@@ -126,7 +126,7 @@ namespace Etherna.Beehive.Services.Domain
                 });
 
             // Action.
-            var result = await service.PinChunksAsync(pin.Id, node.Instance);
+            var result = await service.PinChunksAsync(pin.Id, node.Instance, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.NotEqual(ChunkPinState.Succeeded, result.Pin.State);
@@ -160,7 +160,7 @@ namespace Etherna.Beehive.Services.Domain
                     Task.FromResult(db.SwarmChunks.FirstOrDefault(((ExpressionFilterDefinition<Chunk>)filter).Expression.Compile())));
 
             // Action.
-            var result = await service.PinChunksAsync(pin.Id, node.Instance);
+            var result = await service.PinChunksAsync(pin.Id, node.Instance, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.NotEqual(ChunkPinState.Succeeded, result.Pin.State);
@@ -205,7 +205,10 @@ namespace Etherna.Beehive.Services.Domain
                 });
 
             // Action.
-            var exception = await Assert.ThrowsAsync<ResourceLockException>(() => service.PinChunksAsync(pin.Id, node.Instance));
+            var exception = await Assert.ThrowsAsync<ResourceLockException>(() => service.PinChunksAsync(
+                pin.Id,
+                node.Instance,
+                TestContext.Current.CancellationToken));
 
             // Assert.
             Assert.Contains(pin.Id, exception.Message, StringComparison.Ordinal);
@@ -219,7 +222,10 @@ namespace Etherna.Beehive.Services.Domain
         {
             // Action.
             //a pin that can't be loaded fails after its lock was taken
-            await Assert.ThrowsAsync<InvalidOperationException>(() => service.PinChunksAsync("missingPin", null));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.PinChunksAsync(
+                "missingPin",
+                null,
+                TestContext.Current.CancellationToken));
 
             // Assert.
             Assert.True(Assert.Single(pinLeases).IsReleased);
@@ -240,7 +246,10 @@ namespace Etherna.Beehive.Services.Domain
                 });
 
             // Action.
-            var exception = await Assert.ThrowsAsync<ResourceLockException>(() => service.PinChunksAsync(pin.Id, node.Instance));
+            var exception = await Assert.ThrowsAsync<ResourceLockException>(() => service.PinChunksAsync(
+                pin.Id,
+                node.Instance,
+                TestContext.Current.CancellationToken));
 
             // Assert.
             Assert.Contains(pin.Id, exception.Message, StringComparison.Ordinal);
@@ -261,7 +270,7 @@ namespace Etherna.Beehive.Services.Domain
             pin.UpdateProcessed([], 3);
 
             // Action.
-            var result = await service.PinChunksAsync(pin.Id, null);
+            var result = await service.PinChunksAsync(pin.Id, null, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Same(pin, result.Pin);
@@ -280,7 +289,7 @@ namespace Etherna.Beehive.Services.Domain
             var pin = NewPin(reference);
 
             // Action.
-            var result = await service.PinChunksAsync(pin.Id, null);
+            var result = await service.PinChunksAsync(pin.Id, null, TestContext.Current.CancellationToken);
 
             // Assert.
             AssertContentPinned(result, pin);
@@ -294,7 +303,7 @@ namespace Etherna.Beehive.Services.Domain
             var pin = NewPin(reference);
 
             // Action.
-            var result = await service.PinChunksAsync(pin.Id, node.Instance);
+            var result = await service.PinChunksAsync(pin.Id, node.Instance, TestContext.Current.CancellationToken);
 
             // Assert.
             AssertContentPinned(result, pin);
@@ -314,7 +323,7 @@ namespace Etherna.Beehive.Services.Domain
             var pin = NewPin(reference);
 
             // Action.
-            var result = await service.PinChunksAsync(pin.Id, node.Instance);
+            var result = await service.PinChunksAsync(pin.Id, node.Instance, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(ChunkPinState.Succeeded, result.Pin.State);
@@ -330,11 +339,11 @@ namespace Etherna.Beehive.Services.Domain
             // Setup.
             //a soc pinned on the node, nothing in the db: as bee, the wrapped chunk is not entered
             var soc = TestContents.NewSignedSoc();
-            await node.Chunks.AddAsync(soc);
+            await node.Chunks.AddAsync(soc, TestContext.Current.CancellationToken);
             var pin = NewPin(new SwarmReference(soc.Hash, null));
 
             // Action.
-            var result = await service.PinChunksAsync(pin.Id, node.Instance);
+            var result = await service.PinChunksAsync(pin.Id, node.Instance, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(ChunkPinState.Succeeded, result.Pin.State);

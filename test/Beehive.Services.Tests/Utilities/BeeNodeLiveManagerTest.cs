@@ -78,7 +78,7 @@ namespace Etherna.Beehive.Services.Utilities
             var round = Record.ExceptionAsync(failingManager.HeartbeatCallbackAsync);
             failingManager.StartHealthHeartbeat();
             for (var i = 0; i < 30 && logger.Events.ToArray().Count(e => e.EventName == "BeeNodesHeartbeatFailed") < 2; i++)
-                await Task.Delay(100);
+                await Task.Delay(100, TestContext.Current.CancellationToken);
             failingManager.StopHealthHeartbeat();
 
             // Assert.
@@ -97,7 +97,7 @@ namespace Etherna.Beehive.Services.Utilities
 
             // Action.
             var add = Task.Run(() => manager.TryAddBeeNode(beeNode));
-            var ended = await Task.WhenAny(add, Task.Delay(TimeSpan.FromSeconds(3)));
+            var ended = await Task.WhenAny(add, Task.Delay(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken));
 
             // Assert.
             Assert.Same(add, ended); //the node, never answering, held nothing
@@ -105,7 +105,7 @@ namespace Etherna.Beehive.Services.Utilities
             Assert.Same(instance, Assert.Single(manager.AllNodes));
             Assert.False(instance.Status.IsAlive);
             Assert.Equal(default, instance.Status.HeartbeatTimeStamp); //its first heartbeat belongs to the heartbeat round
-            await Task.Delay(TimeSpan.FromMilliseconds(300));
+            await Task.Delay(TimeSpan.FromMilliseconds(300), TestContext.Current.CancellationToken);
             Assert.Empty(acceptedSockets); //no connection was ever opened to the node
         }
 

@@ -112,12 +112,12 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                     null,
                     false,
                     false,
-                    async (chunkStore, postageStamper) =>
+                    async (chunkStore, postageStamper, cancellationToken) =>
                     {
                         foreach (var chunk in chunks)
                         {
                             postageStamper.Stamp(chunk.Hash);
-                            await chunkStore.AddAsync(chunk);
+                            await chunkStore.AddAsync(chunk, cancellationToken);
                         }
 
                         return new SwarmReference(SwarmHash.Zero, null);
@@ -174,10 +174,10 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                     owner,
                     false,
                     false,
-                    async (chunkStore, postageStamper) =>
+                    async (chunkStore, postageStamper, cancellationToken) =>
                     {
                         postageStamper.Stamp(chunk.Hash);
-                        await chunkStore.AddAsync(chunk);
+                        await chunkStore.AddAsync(chunk, cancellationToken);
 
                         return new SwarmReference(chunk.Hash, null);
                     },

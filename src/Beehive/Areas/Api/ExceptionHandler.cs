@@ -59,6 +59,10 @@ namespace Etherna.Beehive.Areas.Api
                 UnauthorizedAccessException =>
                     ErrorResults.GetUnauthorizedErrorResult(apiVersion),
 
+                // Error code 402.
+                PostageBucketFullException => //bee's upload answer for a bucket of an immutable batch with no slot left
+                    ErrorResults.GetErrorResult(apiVersion, StatusCodes.Status402PaymentRequired, ErrorResults.BatchOverissuedErrorMessage),
+
                 // Error code 404.
                 PostageBatchNotFoundException => //bee's upload answer for a batch its node doesn't have
                     ErrorResults.GetNotFoundErrorResult(apiVersion, ErrorResults.BatchNotFoundErrorMessage),

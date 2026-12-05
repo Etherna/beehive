@@ -24,6 +24,7 @@ namespace Etherna.Beehive.Areas.Api
         // Consts.
         //bee's own messages, answered by its upload endpoints
         public const string BatchNotFoundErrorMessage = "batch with id not found";
+        public const string BatchOverissuedErrorMessage = "batch is overissued";
         public const string BatchNotUsableErrorMessage = "batch not usable";
         public const string BatchNotUsableYetErrorMessage = "batch not usable yet or does not exist";
         //the answer of the etherna services to a transaction that lost a write conflict after its retries

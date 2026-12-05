@@ -106,14 +106,14 @@ namespace Etherna.Beehive.Services.Domain
                 null,
                 false,
                 true,
-                async (chunkStore, postageStamper) =>
+                async (chunkStore, postageStamper, cancellationToken) =>
                 {
                     var bmt = new SwarmChunkBmt();
                     var spanData = SwarmCac.BuildFromData(SwarmHash.Zero, Enumerable.Range(0, 42).Select(i => (byte)i).ToArray()).SpanData;
                     var chunk = new SwarmCac(bmt.Hash(spanData), spanData);
 
                     postageStamper.Stamp(chunk.Hash);
-                    await chunkStore.AddAsync(chunk);
+                    await chunkStore.AddAsync(chunk, cancellationToken);
 
                     return new SwarmReference(chunk.Hash, null);
                 }));
@@ -150,7 +150,7 @@ namespace Etherna.Beehive.Services.Domain
                 null,
                 false,
                 false,
-                (_, _) =>
+                (_, _, _) =>
                 {
                     chunkingInvoked = true;
                     return Task.FromResult(new SwarmReference(SwarmHash.Zero, null));
@@ -171,7 +171,7 @@ namespace Etherna.Beehive.Services.Domain
                 null,
                 false,
                 true,
-                (_, _) =>
+                (_, _, _) =>
                 {
                     batchLeases.Single().Lose();
                     return Task.FromResult(new SwarmReference(SwarmHash.Zero, null));
@@ -179,6 +179,44 @@ namespace Etherna.Beehive.Services.Domain
 
             // Assert.
             Assert.Contains(BatchId.ToString(), exception.Message, StringComparison.Ordinal);
+            //nothing recorded on the batch: no stamps, no push, the pin still provisional
+            postageBatchServiceMock.Verify(
+                s => s.StoreStampedChunksAsync(It.IsAny<PostageBatchCache>(), It.IsAny<HashSet<SwarmHash>>(), It.IsAny<IPostageStamper>()),
+                Times.Never);
+            chunkPushQueueMock.Verify(
+                r => r.CreateAsync(It.IsAny<IEnumerable<PushingChunkRef>>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+            var pin = Assert.Single(db.ChunkPins);
+            Assert.False(pin.IsProcessed);
+            db.DbContextMock.Verify(c => c.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+            Assert.True(Assert.Single(batchLeases).IsReleased);
+        }
+
+        [Fact]
+        public async Task UploadStopsItsChunkingAtTheLossOfTheBatchLockAndRecordsNothing()
+        {
+            // Setup.
+            var chunkingEnded = false;
+
+            // Action.
+            //the lease of the batch is lost while the content is chunked: the chunking stops at its next chunk on
+            //the token it is given, as the pipelines of the sdk do
+            var exception = await Assert.ThrowsAsync<ResourceLockException>(() => service.UploadAsync(
+                BatchId,
+                null,
+                false,
+                true,
+                (_, _, cancellationToken) =>
+                {
+                    batchLeases.Single().Lose();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    chunkingEnded = true;
+                    return Task.FromResult(new SwarmReference(SwarmHash.Zero, null));
+                }));
+
+            // Assert.
+            Assert.Contains(BatchId.ToString(), exception.Message, StringComparison.Ordinal);
+            Assert.False(chunkingEnded); //stopped where it was, not after the whole content
             //nothing recorded on the batch: no stamps, no push, the pin still provisional
             postageBatchServiceMock.Verify(
                 s => s.StoreStampedChunksAsync(It.IsAny<PostageBatchCache>(), It.IsAny<HashSet<SwarmHash>>(), It.IsAny<IPostageStamper>()),

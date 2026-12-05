@@ -140,10 +140,10 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                     owner,
                     false,
                     pinContent,
-                    async (chunkStore, postageStamper) =>
+                    async (chunkStore, postageStamper, cancellationToken) =>
                     {
                         postageStamper.Stamp(soc.Hash);
-                        await chunkStore.AddAsync(soc).ConfigureAwait(false);
+                        await chunkStore.AddAsync(soc, cancellationToken).ConfigureAwait(false);
 
                         return new SwarmReference(soc.Hash, null);
                     },

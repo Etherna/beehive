@@ -106,12 +106,12 @@ namespace Etherna.Beehive.Services.Domain
         public async Task AnswersAnEndedCheckAsItIsOnAStop()
         {
             // Setup.
-            var check = await service.StartCheckAsync();
+            var check = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
             check.Start(1, []);
             check.Complete();
 
             // Action.
-            var result = await service.StopCheckAsync(check.Id);
+            var result = await service.StopCheckAsync(check.Id, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Null(result.StopRequestedDateTime);
@@ -122,11 +122,11 @@ namespace Etherna.Beehive.Services.Domain
         public async Task AsksARunningCheckToStop()
         {
             // Setup.
-            var check = await service.StartCheckAsync();
+            var check = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
             check.Start(10, []);
 
             // Action.
-            var result = await service.StopCheckAsync(check.Id);
+            var result = await service.StopCheckAsync(check.Id, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.NotNull(result.StopRequestedDateTime);
@@ -141,21 +141,21 @@ namespace Etherna.Beehive.Services.Domain
         {
             // Setup: a completed, a failed, a stopped and a running check, each one started after the previous ended.
             Dictionary<PinsCheck, string> names = [];
-            var completed = await service.StartCheckAsync();
+            var completed = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
             completed.Start(1, []);
             completed.Complete();
             names[completed] = "completed";
-            var failedCheck = await service.StartCheckAsync();
+            var failedCheck = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
             failedCheck.Fail("the db was away");
             names[failedCheck] = "failed";
-            var stopped = await service.StartCheckAsync();
+            var stopped = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
             stopped.Start(1, []);
             stopped.StopOnRequest();
             names[stopped] = "stopped";
-            names[await service.StartCheckAsync()] = "running";
+            names[await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken)] = "running";
 
             // Action.
-            var deletedChecks = await service.DeleteChecksAsync(failed);
+            var deletedChecks = await service.DeleteChecksAsync(failed, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(expectedDeleted, deletedChecks);
@@ -166,17 +166,17 @@ namespace Etherna.Beehive.Services.Domain
         public async Task FailsACheckWhoseJobIsGoneAndLetsANewOneStart()
         {
             // Setup: the server running the job stopped.
-            var orphan = await service.StartCheckAsync();
+            var orphan = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
             hangfireJobsMonitorMock.Setup(m => m.IsJobActive(JobId)).Returns(false);
 
             // Action.
-            var read = await service.GetCheckAsync(orphan.Id);
+            var read = await service.GetCheckAsync(orphan.Id, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(orphan, read);
             Assert.Equal(PinsCheckState.Failed, orphan.State);
             hangfireJobsMonitorMock.Setup(m => m.IsJobActive(JobId)).Returns(true);
-            await service.StartCheckAsync(); //not refused
+            await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken); //not refused
             Assert.Equal(2, checks.Count);
         }
 
@@ -184,15 +184,15 @@ namespace Etherna.Beehive.Services.Domain
         public async Task GetChecksAnswersThePageNewestFirstAndFailsTheRunningOneWhoseJobIsGone()
         {
             // Setup: a completed check and, started after it, one whose job is gone with the server running it.
-            var completed = await service.StartCheckAsync();
+            var completed = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
             completed.Start(1, []);
             completed.Complete();
-            var orphan = await service.StartCheckAsync();
+            var orphan = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
             hangfireJobsMonitorMock.Setup(m => m.IsJobActive(JobId)).Returns(false);
 
             // Action.
-            var firstPage = await service.GetChecksAsync(0, 1);
-            var bothPages = await service.GetChecksAsync(0, 10);
+            var firstPage = await service.GetChecksAsync(0, 1, TestContext.Current.CancellationToken);
+            var bothPages = await service.GetChecksAsync(0, 10, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal([orphan], firstPage);
@@ -205,7 +205,9 @@ namespace Etherna.Beehive.Services.Domain
         public async Task RefusesAStateThatIsNoneOfAPin()
         {
             // Action and assert.
-            await Assert.ThrowsAsync<ArgumentException>(() => service.StartCheckAsync([(ChunkPinState)7]));
+            await Assert.ThrowsAsync<ArgumentException>(() => service.StartCheckAsync(
+                [(ChunkPinState)7],
+                cancellationToken: TestContext.Current.CancellationToken));
             Assert.Empty(checks);
         }
 
@@ -214,7 +216,7 @@ namespace Etherna.Beehive.Services.Domain
         {
             // Action and assert.
             await Assert.ThrowsAsync<ArgumentException>(() =>
-                service.StartCheckAsync([ChunkPinState.Succeeded], [Reference]));
+                service.StartCheckAsync([ChunkPinState.Succeeded], [Reference], TestContext.Current.CancellationToken));
             Assert.Empty(checks);
         }
 
@@ -226,7 +228,8 @@ namespace Etherna.Beehive.Services.Domain
                 .ThrowsAsync(new DeprecatedChunksNotMigratedException("the deprecated chunk stores are not empty"));
 
             // Action and assert.
-            await Assert.ThrowsAsync<DeprecatedChunksNotMigratedException>(() => service.StartCheckAsync());
+            await Assert.ThrowsAsync<DeprecatedChunksNotMigratedException>(() => service.StartCheckAsync(
+                cancellationToken: TestContext.Current.CancellationToken));
             Assert.Empty(checks);
             backgroundJobClientMock.Verify(c => c.Create(It.IsAny<Job>(), It.IsAny<IState>()), Times.Never);
         }
@@ -240,7 +243,8 @@ namespace Etherna.Beehive.Services.Domain
                 .ReturnsAsync((IResourceLockLease?)null);
 
             // Action and assert.
-            await Assert.ThrowsAsync<ResourceLockException>(() => service.StartCheckAsync());
+            await Assert.ThrowsAsync<ResourceLockException>(() => service.StartCheckAsync(
+                cancellationToken: TestContext.Current.CancellationToken));
             Assert.Empty(checks);
             backgroundJobClientMock.Verify(c => c.Create(It.IsAny<Job>(), It.IsAny<IState>()), Times.Never);
         }
@@ -249,10 +253,11 @@ namespace Etherna.Beehive.Services.Domain
         public async Task RefusesToStartACheckWhileAnotherOneRuns()
         {
             // Setup.
-            await service.StartCheckAsync();
+            await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
 
             // Action and assert.
-            await Assert.ThrowsAsync<ResourceLockException>(() => service.StartCheckAsync());
+            await Assert.ThrowsAsync<ResourceLockException>(() => service.StartCheckAsync(
+                cancellationToken: TestContext.Current.CancellationToken));
             Assert.Single(checks);
             Assert.Single(pinsCheckLeases); //refused before asking for the lock
         }
@@ -261,16 +266,16 @@ namespace Etherna.Beehive.Services.Domain
         public async Task StartsACheckAfterTheLastOneEnded()
         {
             // Setup.
-            var stopped = await service.StartCheckAsync();
+            var stopped = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
             stopped.Start(10, []);
             stopped.StopOnRequest();
 
             // Action.
-            var check = await service.StartCheckAsync();
+            var check = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(2, checks.Count);
-            Assert.Equal(check, await service.TryGetLatestCheckAsync());
+            Assert.Equal(check, await service.TryGetLatestCheckAsync(TestContext.Current.CancellationToken));
         }
 
         [Theory]
@@ -282,7 +287,9 @@ namespace Etherna.Beehive.Services.Domain
             ArgumentNullException.ThrowIfNull(pinStates);
 
             // Action.
-            var check = await service.StartCheckAsync(pinStates);
+            var check = await service.StartCheckAsync(
+                pinStates,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(JobId, check.JobId);
@@ -301,7 +308,9 @@ namespace Etherna.Beehive.Services.Domain
         public async Task StartsACheckOfTheRequestedReferences()
         {
             // Action.
-            var check = await service.StartCheckAsync(references: [Reference, Reference]);
+            var check = await service.StartCheckAsync(
+                references: [Reference, Reference],
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.True(check.ChecksRequestedReferences);

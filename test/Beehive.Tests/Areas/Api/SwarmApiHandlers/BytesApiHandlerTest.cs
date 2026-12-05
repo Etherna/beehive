@@ -1,4 +1,4 @@
-// Copyright 2021-present Etherna SA
+﻿// Copyright 2021-present Etherna SA
 // This file is part of Beehive.
 //
 // Beehive is free software: you can redistribute it and/or modify it under the terms of the
@@ -15,6 +15,10 @@
 using Etherna.Beehive.Helpers;
 using Etherna.Beehive.Services.Domain;
 using Etherna.Scrinium.Core.Serialization.Modifiers;
+using Etherna.SwarmSdk.Extensions;
+using Etherna.SwarmSdk.Hashing;
+using Etherna.SwarmSdk.Hashing.Pipeline;
+using Etherna.SwarmSdk.Hashing.Postage;
 using Etherna.SwarmSdk.Models;
 using Etherna.SwarmSdk.Stores;
 using Microsoft.AspNetCore.Http;
@@ -22,6 +26,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using System;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Xunit;
@@ -79,6 +84,53 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             Assert.Contains(reference.Hash.ToString(), message, StringComparison.Ordinal);
             Assert.Contains(dataChunkHashes[2].ToString(), message, StringComparison.Ordinal);
             Assert.DoesNotContain(dataChunkHashes[0].ToString(), message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task DownloadRecoversAChunkLostEverywhereFromTheParitiesNearestToTheNodes()
+        {
+            // Setup.
+            //a 10 KiB content uploaded with redundancy, three data chunks and three parities under its root: beehive
+            //holds the root and the data chunks but one, lost on the node too, and the node holds the parities. The
+            //Prox strategy reads as many shards as the data ones, the nearest to the nodes, and allows no failure:
+            //the lost chunk is the data one farthest from the node, and not among the shards the strategy reads
+            var nodeOverlay = HandlerTestEnvironment.NewAliveNode(new MemoryChunkStore()).Status.Addresses!.Overlay; //of every node of the environment
+            MemoryChunkStore nodeChunks;
+            byte[] content;
+            SwarmReference reference;
+            SwarmHash lostChunkHash;
+            SwarmShardReference[] childrenByDistance;
+            do
+            {
+                nodeChunks = new MemoryChunkStore();
+                content = RandomNumberGenerator.GetBytes(10 * 1024);
+                using (var hasherPipeline = HasherPipelineBuilder.BuildNewHasherPipeline(
+                           nodeChunks,
+                           new FakePostageStamper(),
+                           RedundancyLevel.Medium,
+                           false,
+                           0,
+                           null))
+                    reference = await hasherPipeline.HashDataAsync(content, TestContext.Current.CancellationToken);
+                childrenByDistance = [.. ((SwarmDecodedIntermediateCac)((SwarmCac)nodeChunks.AllChunks[reference.Hash])
+                        .Decode(reference, new Hasher())).ChildReferences
+                    .OrderBy(r => Convert.ToHexString(r.Reference.Hash.GetDistanceBytesFrom(nodeOverlay)), StringComparer.Ordinal)];
+                lostChunkHash = childrenByDistance.Last(r => !r.IsParity).Reference.Hash;
+            } while (Array.FindIndex(childrenByDistance, r => r.Reference.Hash == lostChunkHash) < childrenByDistance.Count(r => !r.IsParity));
+            await nodeChunks.RemoveAsync(lostChunkHash, TestContext.Current.CancellationToken);
+            var env = new HandlerTestEnvironment(HandlerTestEnvironment.NewAliveNode(nodeChunks));
+            env.DbChunks.Add(HandlerTestEnvironment.DocumentOf(nodeChunks.AllChunks[reference.Hash]));
+            foreach (var child in childrenByDistance.Where(r => !r.IsParity && r.Reference.Hash != lostChunkHash))
+                env.DbChunks.Add(HandlerTestEnvironment.DocumentOf(nodeChunks.AllChunks[child.Reference.Hash]));
+            var handler = NewHandler(env);
+
+            // Action.
+            //the Prox strategy alone, as a bee client can ask: the shards nearest to the nodes beehive reads through
+            await env.ExecuteSwarmApiAsync(() => handler.DownloadBytesAsync(reference, RedundancyLevel.Medium, RedundancyStrategy.Prox, false));
+
+            // Assert.
+            Assert.Equal(StatusCodes.Status200OK, env.HttpContext.Response.StatusCode);
+            Assert.Equal(content, env.GetResponseBody());
         }
 
         [Fact]

@@ -66,7 +66,9 @@ namespace Etherna.Beehive.Areas.Api
         public async Task CheckOfEveryPinCorrectsUnlessAskedDry(string path)
         {
             // Action.
-            using var response = await client.GetAsync(new Uri(path, UriKind.Relative));
+            using var response = await client.GetAsync(
+                new Uri(path, UriKind.Relative),
+                TestContext.Current.CancellationToken);
 
             // Assert.
             //the check of bee, not the status of a pin whose reference would be "check"
@@ -82,7 +84,9 @@ namespace Etherna.Beehive.Areas.Api
         public async Task CheckOfAReferenceTakesTheReferenceAndTheDryFlag(string dryQuery, bool expectedDry)
         {
             // Action.
-            using var response = await client.GetAsync(new Uri($"/pins/check?ref={Reference}&{dryQuery}", UriKind.Relative));
+            using var response = await client.GetAsync(
+                new Uri($"/pins/check?ref={Reference}&{dryQuery}", UriKind.Relative),
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -95,7 +99,9 @@ namespace Etherna.Beehive.Areas.Api
         public async Task CheckRefusesAValueItCannotRead(string pathAndQuery)
         {
             // Action.
-            using var response = await client.GetAsync(new Uri(pathAndQuery, UriKind.Relative));
+            using var response = await client.GetAsync(
+                new Uri(pathAndQuery, UriKind.Relative),
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
@@ -111,7 +117,9 @@ namespace Etherna.Beehive.Areas.Api
         public async Task DeleteOfTheRunsTakesTheFailedFilter(string query, bool? expectedFailed)
         {
             // Action.
-            using var response = await client.DeleteAsync(new Uri("/pins/check/runs" + query, UriKind.Relative));
+            using var response = await client.DeleteAsync(
+                new Uri("/pins/check/runs" + query, UriKind.Relative),
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -129,7 +137,9 @@ namespace Etherna.Beehive.Areas.Api
             int expectedTake)
         {
             // Action.
-            using var response = await client.GetAsync(new Uri($"/pins/check/runs/{CheckId}/pins{query}", UriKind.Relative));
+            using var response = await client.GetAsync(
+                new Uri($"/pins/check/runs/{CheckId}/pins{query}", UriKind.Relative),
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -142,7 +152,9 @@ namespace Etherna.Beehive.Areas.Api
         public async Task PinsOfARunRefuseAnOutcomeThatIsNotOne()
         {
             // Action.
-            using var response = await client.GetAsync(new Uri($"/pins/check/runs/{CheckId}/pins?outcome=whole", UriKind.Relative));
+            using var response = await client.GetAsync(
+                new Uri($"/pins/check/runs/{CheckId}/pins?outcome=whole", UriKind.Relative),
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
@@ -155,7 +167,9 @@ namespace Etherna.Beehive.Areas.Api
         public async Task RunOfAnIdIsReadByItsId()
         {
             // Action.
-            using var response = await client.GetAsync(new Uri($"/pins/check/runs/{CheckId}", UriKind.Relative));
+            using var response = await client.GetAsync(
+                new Uri($"/pins/check/runs/{CheckId}", UriKind.Relative),
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -168,7 +182,9 @@ namespace Etherna.Beehive.Areas.Api
         public async Task RunsAreListedByPage(string query, int expectedPage, int expectedTake)
         {
             // Action.
-            using var response = await client.GetAsync(new Uri("/pins/check/runs" + query, UriKind.Relative));
+            using var response = await client.GetAsync(
+                new Uri("/pins/check/runs" + query, UriKind.Relative),
+                TestContext.Current.CancellationToken);
 
             // Assert.
             //the list of the runs, not the status of a pin nor the check of every pin
@@ -183,7 +199,10 @@ namespace Etherna.Beehive.Areas.Api
         public async Task StartOfARunRefusesAStateThatIsNotOne()
         {
             // Action.
-            using var response = await client.PostAsync(new Uri("/pins/check/runs?state=succeeded&state=whole", UriKind.Relative), null);
+            using var response = await client.PostAsync(
+                new Uri("/pins/check/runs?state=succeeded&state=whole", UriKind.Relative),
+                null,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
@@ -198,7 +217,8 @@ namespace Etherna.Beehive.Areas.Api
             // Action.
             using var response = await client.PostAsJsonAsync(
                 new Uri("/pins/check/runs", UriKind.Relative),
-                new { references = new[] { Reference.ToString() } });
+                new { references = new[] { Reference.ToString() } },
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -216,7 +236,8 @@ namespace Etherna.Beehive.Areas.Api
             // Action.
             using var response = await client.PostAsync(
                 new Uri("/pins/check/runs?state=incomplete&state=UNPROCESSED", UriKind.Relative),
-                null);
+                null,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -232,7 +253,10 @@ namespace Etherna.Beehive.Areas.Api
         public async Task StartOfARunWithoutStatesNorBodyTakesEveryPin()
         {
             // Action.
-            using var response = await client.PostAsync(new Uri("/pins/check/runs", UriKind.Relative), null);
+            using var response = await client.PostAsync(
+                new Uri("/pins/check/runs", UriKind.Relative),
+                null,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -248,7 +272,10 @@ namespace Etherna.Beehive.Areas.Api
         public async Task StopOfARunIsAskedByItsId()
         {
             // Action.
-            using var response = await client.PostAsync(new Uri($"/pins/check/runs/{CheckId}/stop", UriKind.Relative), null);
+            using var response = await client.PostAsync(
+                new Uri($"/pins/check/runs/{CheckId}/stop", UriKind.Relative),
+                null,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);

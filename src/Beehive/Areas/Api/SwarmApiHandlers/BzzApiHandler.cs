@@ -99,7 +99,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                     null,
                     compactLevel > 0,
                     pinContent,
-                    async (chunkStore, postageStamper) =>
+                    async (chunkStore, postageStamper, cancellationToken) =>
                     {
                         //upload directory
                         if (isDirectory || contentType == BeehiveHttpConsts.MultiPartFormDataContentType)
@@ -125,7 +125,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                                             // Save file content to the determined path.
                                             await using var fileStream = new FileStream(filePath, FileMode.Create,
                                                 FileAccess.Write);
-                                            await file.CopyToAsync(fileStream);
+                                            await file.CopyToAsync(fileStream, cancellationToken);
                                         }
 
                                         break;
@@ -133,7 +133,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                                     case BeehiveHttpConsts.ApplicationTarContentType:
                                         await using (var tarInput = new TarInputStream(request.Body, Encoding.UTF8))
                                         {
-                                            while (await tarInput.GetNextEntryAsync(CancellationToken.None) is
+                                            while (await tarInput.GetNextEntryAsync(cancellationToken) is
                                                    { } entry)
                                             {
                                                 var outputPath = Path.Combine(tempDirectory, entry.Name);
@@ -145,7 +145,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                                                 {
                                                     await using var outputStream = File.Create(outputPath);
                                                     await tarInput.CopyEntryContentsAsync(outputStream,
-                                                        CancellationToken.None);
+                                                        cancellationToken);
                                                 }
                                             }
                                         }
@@ -169,7 +169,8 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                                     redundancyLevel,
                                     postageStamper,
                                     null,
-                                    chunkStore)).Reference;
+                                    chunkStore,
+                                    cancellationToken)).Reference;
                             }
                             finally
                             {
@@ -188,7 +189,8 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                             redundancyLevel,
                             postageStamper,
                             null,
-                            chunkStore)).Reference;
+                            chunkStore,
+                            cancellationToken)).Reference;
                     });
 
                 return Results.Json(
@@ -222,7 +224,12 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             var chunkStore = new BeehiveChunkStore(beeNodeLiveManager, dbContext, logger, serializerModifierAccessor);
             httpContext.Response.RegisterForDisposeAsync(chunkStore);
 #pragma warning disable CA1849
-            var manifest = ReferencedMantarayManifest.BuildNew(address.Reference, chunkStore);
+            var manifest = ReferencedMantarayManifest.BuildNew(
+                address.Reference,
+                chunkStore,
+                redundancyLevel,
+                redundancyStrategy,
+                redundancyStrategyFallback);
 #pragma warning restore CA1849
             
             // Try to dereference feed manifest first.
@@ -242,7 +249,13 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 var wrappedChunk = resolvedChunk.Chunk;
                 address = new SwarmAddress(wrappedChunk.Hash, address.Path);
 #pragma warning disable CA1849
-                manifest = ReferencedMantarayManifest.BuildNew(wrappedChunk, wrappedChunk.Hash, chunkStore);
+                manifest = ReferencedMantarayManifest.BuildNew(
+                    wrappedChunk,
+                    wrappedChunk.Hash,
+                    chunkStore,
+                    redundancyLevel,
+                    redundancyStrategy,
+                    redundancyStrategyFallback);
 #pragma warning restore CA1849
 
                 //report feed index and resolved version headers

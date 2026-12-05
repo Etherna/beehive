@@ -106,7 +106,9 @@ namespace Etherna.Beehive.Persistence.Repositories
         public async Task InsertsWithoutReadingTheDbWhenNoChunkIsHeld()
         {
             // Action.
-            var held = await repository.CreateOrAddPinsAsync(Enumerable.Range(0, 16).Select(i => NewChunk(i)));
+            var held = await repository.CreateOrAddPinsAsync(
+                Enumerable.Range(0, 16).Select(i => NewChunk(i)),
+                TestContext.Current.CancellationToken);
 
             // Assert.
             //the insert is optimistic: the db is read only after a refusal
@@ -125,7 +127,9 @@ namespace Etherna.Beehive.Persistence.Repositories
             repository.Chunks.Add(heldChunk);
 
             // Action.
-            var held = await repository.CreateOrAddPinsAsync([NewChunk(1, createdPin), NewChunk(2, createdPin)]);
+            var held = await repository.CreateOrAddPinsAsync(
+                [NewChunk(1, createdPin), NewChunk(2, createdPin)],
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(1, held);
@@ -142,7 +146,9 @@ namespace Etherna.Beehive.Persistence.Repositories
             var pin2 = NewPin();
 
             // Action.
-            var held = await repository.CreateOrAddPinsAsync([NewChunk(1, pin1), NewChunk(1, pin2)]);
+            var held = await repository.CreateOrAddPinsAsync(
+                [NewChunk(1, pin1), NewChunk(1, pin2)],
+                TestContext.Current.CancellationToken);
 
             // Assert.
             var chunk = Assert.Single(repository.Chunks);
@@ -163,7 +169,9 @@ namespace Etherna.Beehive.Persistence.Repositories
             };
 
             // Action.
-            await repository.CreateAsync(Enumerable.Range(0, 16).Select(i => NewChunk(i, pin)));
+            await repository.CreateAsync(
+                Enumerable.Range(0, 16).Select(i => NewChunk(i, pin)),
+                TestContext.Current.CancellationToken);
 
             // Assert.
             //every chunk once, every one with the pin: the refused ones take it on the document the other writer created
@@ -181,7 +189,7 @@ namespace Etherna.Beehive.Persistence.Repositories
             repository.Chunks.Add(heldChunk);
 
             // Action.
-            await repository.CreateAsync(NewChunk(1, pin));
+            await repository.CreateAsync(NewChunk(1, pin), TestContext.Current.CancellationToken);
 
             // Assert.
             //a single chunk refused is held: no read of the db
@@ -198,7 +206,9 @@ namespace Etherna.Beehive.Persistence.Repositories
             repository.InsertFailure = failure;
 
             // Action.
-            var exception = await Assert.ThrowsAsync<MongoException>(() => repository.CreateAsync([NewChunk(1)]));
+            var exception = await Assert.ThrowsAsync<MongoException>(() => repository.CreateAsync(
+                [NewChunk(1)],
+                TestContext.Current.CancellationToken));
 
             // Assert.
             Assert.Same(failure, exception);

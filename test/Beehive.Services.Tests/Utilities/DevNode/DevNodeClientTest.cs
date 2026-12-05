@@ -36,12 +36,15 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
                 BzzValue.FromPlurDecimal(10_000_000),
                 20,
                 label: "test",
-                immutable: false);
+                immutable: false,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(EthTxHash.Zero, txHash);
 
-            var batch = (await devNodeClient.GetPostageBatchAsync(batchId)).PostageBatch;
+            var batch = (await devNodeClient.GetPostageBatchAsync(
+                batchId,
+                TestContext.Current.CancellationToken)).PostageBatch;
             Assert.Equal(batchId, batch.Id);
             Assert.Equal(BzzValue.FromPlurDecimal(10_000_000), batch.Amount);
             Assert.Equal(20, batch.Depth);
@@ -55,8 +58,14 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         public async Task BuyPostageBatchGeneratesUniqueBatchIds()
         {
             // Action.
-            var (batchId0, _) = await devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), 20);
-            var (batchId1, _) = await devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), 20);
+            var (batchId0, _) = await devNodeClient.BuyPostageBatchAsync(
+                BzzValue.FromPlurDecimal(1_000_000),
+                20,
+                cancellationToken: TestContext.Current.CancellationToken);
+            var (batchId1, _) = await devNodeClient.BuyPostageBatchAsync(
+                BzzValue.FromPlurDecimal(1_000_000),
+                20,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.NotEqual(batchId0, batchId1);
@@ -69,7 +78,10 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         {
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), depth));
+                () => devNodeClient.BuyPostageBatchAsync(
+                    BzzValue.FromPlurDecimal(1_000_000),
+                    depth,
+                    cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal(400, exception.StatusCode);
         }
 
@@ -77,13 +89,21 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         public async Task DilutePostageBatchIncreasesDepth()
         {
             // Setup.
-            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), 20);
+            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(
+                BzzValue.FromPlurDecimal(1_000_000),
+                20,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Action.
-            await devNodeClient.DilutePostageBatchAsync(batchId, 22);
+            await devNodeClient.DilutePostageBatchAsync(
+                batchId,
+                22,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
-            var batch = (await devNodeClient.GetPostageBatchAsync(batchId)).PostageBatch;
+            var batch = (await devNodeClient.GetPostageBatchAsync(
+                batchId,
+                TestContext.Current.CancellationToken)).PostageBatch;
             Assert.Equal(22, batch.Depth);
         }
 
@@ -94,11 +114,15 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
             var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(
                 BzzValue.FromPlurDecimal(1_000_000),
                 20,
-                immutable: true);
+                immutable: true,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.DilutePostageBatchAsync(batchId, 22));
+                () => devNodeClient.DilutePostageBatchAsync(
+                    batchId,
+                    22,
+                    cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal(400, exception.StatusCode);
         }
 
@@ -106,11 +130,17 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         public async Task DilutePostageBatchThrowsWithNotGreaterDepth()
         {
             // Setup.
-            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), 20);
+            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(
+                BzzValue.FromPlurDecimal(1_000_000),
+                20,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.DilutePostageBatchAsync(batchId, 20));
+                () => devNodeClient.DilutePostageBatchAsync(
+                    batchId,
+                    20,
+                    cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal(400, exception.StatusCode);
         }
 
@@ -119,7 +149,10 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         {
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.DilutePostageBatchAsync(PostageBatchId.Zero, 22));
+                () => devNodeClient.DilutePostageBatchAsync(
+                    PostageBatchId.Zero,
+                    22,
+                    cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal(404, exception.StatusCode);
         }
 
@@ -128,7 +161,9 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         {
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.CreatePinAsync("cc00000000000000000000000000000000000000000000000000000000000001"));
+                () => devNodeClient.CreatePinAsync(
+                    "cc00000000000000000000000000000000000000000000000000000000000001",
+                    cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal(404, exception.StatusCode);
         }
 
@@ -137,7 +172,9 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         {
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.DeletePinAsync("cc00000000000000000000000000000000000000000000000000000000000001"));
+                () => devNodeClient.DeletePinAsync(
+                    "cc00000000000000000000000000000000000000000000000000000000000001",
+                    TestContext.Current.CancellationToken));
             Assert.Equal(404, exception.StatusCode);
         }
 
@@ -145,7 +182,7 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         public async Task GetAllPinsListsNothingOnAFreshNode()
         {
             // Action.
-            var references = await devNodeClient.GetAllPinsAsync();
+            var references = await devNodeClient.GetAllPinsAsync(TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Empty(references);
@@ -156,49 +193,79 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         {
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.GetChunkAsync("cc00000000000000000000000000000000000000000000000000000000000001", new SwarmChunkBmt()));
+                () => devNodeClient.GetChunkAsync(
+                    "cc00000000000000000000000000000000000000000000000000000000000001",
+                    new SwarmChunkBmt(),
+                    cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal(404, exception.StatusCode);
-            Assert.False(await devNodeClient.IsChunkExistingAsync("cc00000000000000000000000000000000000000000000000000000000000001"));
+            Assert.False(await devNodeClient.IsChunkExistingAsync(
+                "cc00000000000000000000000000000000000000000000000000000000000001",
+                cancellationToken: TestContext.Current.CancellationToken));
         }
 
         [Fact]
         public async Task UploadChunkStoresItForABoughtBatchAndLetsItBePinned()
         {
             // Setup.
-            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), 20);
+            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(
+                BzzValue.FromPlurDecimal(1_000_000),
+                20,
+                cancellationToken: TestContext.Current.CancellationToken);
             var chunk = NewCac("a content uploaded to the dev node");
 
             // Action.
-            var hash = await devNodeClient.UploadChunkAsync(chunk, batchId);
+            var hash = await devNodeClient.UploadChunkAsync(
+                chunk,
+                batchId,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(chunk.Hash, hash);
-            Assert.True(await devNodeClient.IsChunkExistingAsync(hash));
-            Assert.Equal(chunk.SpanData.ToArray(), ((SwarmCac)await devNodeClient.GetChunkAsync(hash, new SwarmChunkBmt())).SpanData.ToArray());
+            Assert.True(await devNodeClient.IsChunkExistingAsync(
+                hash,
+                cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Equal(chunk.SpanData.ToArray(), ((SwarmCac)await devNodeClient.GetChunkAsync(
+                hash,
+                new SwarmChunkBmt(),
+                cancellationToken: TestContext.Current.CancellationToken)).SpanData.ToArray());
 
             SwarmReference reference = new(hash, null);
-            Assert.True(await devNodeClient.CreatePinAsync(reference));
-            Assert.Equal([reference], await devNodeClient.GetAllPinsAsync());
-            Assert.True((await devNodeClient.GetPinStatusAsync(reference)).Succeeded);
-            await devNodeClient.DeletePinAsync(reference);
-            Assert.Empty(await devNodeClient.GetAllPinsAsync());
-            Assert.True(await devNodeClient.IsChunkExistingAsync(hash)); //unpinned, still held
+            Assert.True(await devNodeClient.CreatePinAsync(
+                reference,
+                cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Equal([reference], await devNodeClient.GetAllPinsAsync(TestContext.Current.CancellationToken));
+            Assert.True((await devNodeClient.GetPinStatusAsync(
+                reference,
+                TestContext.Current.CancellationToken)).Succeeded);
+            await devNodeClient.DeletePinAsync(reference, TestContext.Current.CancellationToken);
+            Assert.Empty(await devNodeClient.GetAllPinsAsync(TestContext.Current.CancellationToken));
+            Assert.True(await devNodeClient.IsChunkExistingAsync(
+                hash,
+                cancellationToken: TestContext.Current.CancellationToken)); //unpinned, still held
         }
 
         [Fact]
         public async Task UploadChunkFromStreamHashesTheContent()
         {
             // Setup.
-            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), 20);
+            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(
+                BzzValue.FromPlurDecimal(1_000_000),
+                20,
+                cancellationToken: TestContext.Current.CancellationToken);
             var chunk = NewCac("a raw chunk sent as a stream");
             using var stream = new MemoryStream(chunk.SpanData.ToArray());
 
             // Action.
-            var hash = await devNodeClient.UploadChunkAsync(stream, batchId);
+            var hash = await devNodeClient.UploadChunkAsync(
+                stream,
+                batchId,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(chunk.Hash, hash);
-            Assert.True(await devNodeClient.IsChunkExistingAsync(hash));
+            Assert.True(await devNodeClient.IsChunkExistingAsync(
+                hash,
+                cancellationToken: TestContext.Current.CancellationToken));
         }
 
         [Fact]
@@ -206,7 +273,10 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         {
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.UploadChunkAsync(NewCac("no batch"), PostageBatchId.Zero));
+                () => devNodeClient.UploadChunkAsync(
+                    NewCac("no batch"),
+                    PostageBatchId.Zero,
+                    cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal(404, exception.StatusCode);
         }
 
@@ -215,7 +285,10 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         {
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.UploadChunkAsync(NewCac("no batch"), null));
+                () => devNodeClient.UploadChunkAsync(
+                    NewCac("no batch"),
+                    null,
+                    cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal(400, exception.StatusCode);
         }
 
@@ -224,7 +297,9 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         {
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.GetPinStatusAsync("cc00000000000000000000000000000000000000000000000000000000000001"));
+                () => devNodeClient.GetPinStatusAsync(
+                    "cc00000000000000000000000000000000000000000000000000000000000001",
+                    TestContext.Current.CancellationToken));
             Assert.Equal(404, exception.StatusCode);
         }
 
@@ -232,12 +307,21 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         public async Task GetGlobalValidPostageBatchesReturnsBoughtBatches()
         {
             // Setup.
-            var (batchId0, _) = await devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), 20);
-            var (batchId1, _) = await devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), 20);
+            var (batchId0, _) = await devNodeClient.BuyPostageBatchAsync(
+                BzzValue.FromPlurDecimal(1_000_000),
+                20,
+                cancellationToken: TestContext.Current.CancellationToken);
+            var (batchId1, _) = await devNodeClient.BuyPostageBatchAsync(
+                BzzValue.FromPlurDecimal(1_000_000),
+                20,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Action.
-            var allBatches = await devNodeClient.GetGlobalValidPostageBatchesAsync();
-            var filteredBatches = await devNodeClient.GetGlobalValidPostageBatchesAsync(batchId1);
+            var allBatches = await devNodeClient.GetGlobalValidPostageBatchesAsync(
+                cancellationToken: TestContext.Current.CancellationToken);
+            var filteredBatches = await devNodeClient.GetGlobalValidPostageBatchesAsync(
+                batchId1,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(2, allBatches.Length);
@@ -251,8 +335,8 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         public async Task GetHealthReportsHealthyAndReadyNode()
         {
             // Action.
-            var health = await devNodeClient.GetHealthAsync();
-            var isReady = await devNodeClient.GetReadinessAsync();
+            var health = await devNodeClient.GetHealthAsync(TestContext.Current.CancellationToken);
+            var isReady = await devNodeClient.GetReadinessAsync(TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.True(health.IsStatusOk);
@@ -263,10 +347,13 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         public async Task GetOwnedPostageBatchesReturnsBoughtBatches()
         {
             // Setup.
-            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), 20);
+            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(
+                BzzValue.FromPlurDecimal(1_000_000),
+                20,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Action.
-            var batches = await devNodeClient.GetOwnedPostageBatchesAsync();
+            var batches = await devNodeClient.GetOwnedPostageBatchesAsync(TestContext.Current.CancellationToken);
 
             // Assert.
             var batch = Assert.Single(batches);
@@ -277,10 +364,15 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         public async Task GetPostageBatchBucketsReturnsEmptyBuckets()
         {
             // Setup.
-            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), 20);
+            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(
+                BzzValue.FromPlurDecimal(1_000_000),
+                20,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Action.
-            var buckets = await devNodeClient.GetPostageBatchBucketsAsync(batchId);
+            var buckets = await devNodeClient.GetPostageBatchBucketsAsync(
+                batchId,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(PostageBatch.BucketDepth, buckets.BucketDepth);
@@ -295,7 +387,7 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         {
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.GetPostageBatchAsync(PostageBatchId.Zero));
+                () => devNodeClient.GetPostageBatchAsync(PostageBatchId.Zero, TestContext.Current.CancellationToken));
             Assert.Equal(404, exception.StatusCode);
         }
 
@@ -303,13 +395,21 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         public async Task TopUpPostageBatchIncreasesAmount()
         {
             // Setup.
-            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1_000_000), 20);
+            var (batchId, _) = await devNodeClient.BuyPostageBatchAsync(
+                BzzValue.FromPlurDecimal(1_000_000),
+                20,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Action.
-            await devNodeClient.TopUpPostageBatchAsync(batchId, BzzValue.FromPlurDecimal(500_000));
+            await devNodeClient.TopUpPostageBatchAsync(
+                batchId,
+                BzzValue.FromPlurDecimal(500_000),
+                cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
-            var batch = (await devNodeClient.GetPostageBatchAsync(batchId)).PostageBatch;
+            var batch = (await devNodeClient.GetPostageBatchAsync(
+                batchId,
+                TestContext.Current.CancellationToken)).PostageBatch;
             Assert.Equal(BzzValue.FromPlurDecimal(1_500_000), batch.Amount);
         }
 
@@ -318,7 +418,10 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         {
             // Action & assert.
             var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(
-                () => devNodeClient.TopUpPostageBatchAsync(PostageBatchId.Zero, BzzValue.FromPlurDecimal(500_000)));
+                () => devNodeClient.TopUpPostageBatchAsync(
+                    PostageBatchId.Zero,
+                    BzzValue.FromPlurDecimal(500_000),
+                    cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal(404, exception.StatusCode);
         }
 

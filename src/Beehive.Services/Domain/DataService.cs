@@ -28,6 +28,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using PostageStamp = Etherna.SwarmSdk.Models.PostageStamp;
 
@@ -46,7 +47,7 @@ namespace Etherna.Beehive.Services.Domain
             EthAddress? batchOwner,
             bool useChunkCompaction,
             bool pinContent,
-            Func<IChunkStore, IPostageStamper, Task<SwarmReference>> chunkingFuncAsync,
+            Func<IChunkStore, IPostageStamper, CancellationToken, Task<SwarmReference>> chunkingFuncAsync,
             IDictionary<SwarmHash, PostageStamp>? presignedPostageStamps = null)
         {
             ArgumentNullException.ThrowIfNull(chunkingFuncAsync);
@@ -115,14 +116,20 @@ namespace Etherna.Beehive.Services.Domain
                         chunkRefs.Add(new(c.Id, batchId));
                     }))
             {
-                //create and store chunks
-                rootReference = await chunkingFuncAsync(dbChunkStore, postageStamper);
+                //create and store chunks: the chunking stops at its next chunk once the lease is lost
+                try
+                {
+                    rootReference = await chunkingFuncAsync(dbChunkStore, postageStamper, batchLockLease.LeaseLostToken);
+                }
+                catch (OperationCanceledException) when (batchLockLease.LeaseLostToken.IsCancellationRequested)
+                {
+                    throw new ResourceLockException($"Lock on batch Id '{batchId}' lost during the upload");
+                }
 
                 await dbChunkStore.FlushSaveAsync();
             }
 
             // A lease lost during the upload leaves the batch to whoever holds it now: nothing is recorded on it.
-            // The upload can't stop earlier, its chunking takes no cancellation token.
             if (batchLockLease.LeaseLostToken.IsCancellationRequested)
                 throw new ResourceLockException($"Lock on batch Id '{batchId}' lost during the upload");
 

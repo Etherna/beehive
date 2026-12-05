@@ -17,6 +17,7 @@ using Etherna.SwarmSdk.Models;
 using Etherna.SwarmSdk.Stores;
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Etherna.Beehive.Services.Domain
@@ -30,7 +31,7 @@ namespace Etherna.Beehive.Services.Domain
         /// <param name="batchOwner">Required with presignedPostageStamps</param>
         /// <param name="useChunkCompaction"></param>
         /// <param name="pinContent"></param>
-        /// <param name="chunkingFuncAsync"></param>
+        /// <param name="chunkingFuncAsync">Chunks the content into the store, stamping its chunks. Its token is cancelled when the lock of the batch is lost: the chunking stops, and the upload fails with a <see cref="Etherna.Beehive.Domain.Exceptions.ResourceLockException"/></param>
         /// <param name="presignedPostageStamps"></param>
         /// <returns></returns>
         Task<SwarmReference> UploadAsync(
@@ -38,7 +39,7 @@ namespace Etherna.Beehive.Services.Domain
             EthAddress? batchOwner,
             bool useChunkCompaction,
             bool pinContent,
-            Func<IChunkStore, IPostageStamper, Task<SwarmReference>> chunkingFuncAsync,
+            Func<IChunkStore, IPostageStamper, CancellationToken, Task<SwarmReference>> chunkingFuncAsync,
             IDictionary<SwarmHash, PostageStamp>? presignedPostageStamps = null);
     }
 }

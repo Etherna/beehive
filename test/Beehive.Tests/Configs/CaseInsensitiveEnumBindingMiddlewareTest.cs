@@ -55,18 +55,21 @@ namespace Etherna.Beehive.Configs
             app.MapGet("/",
                 ([FromQuery] PinCheckOutcome? outcome, [FromQuery] ChunkPinState[]? state) =>
                     Results.Text(outcome?.ToString() ?? string.Join(',', state ?? [])));
-            await app.StartAsync();
+            await app.StartAsync(TestContext.Current.CancellationToken);
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
 
             // Action.
-            using var response = await client.GetAsync(new Uri("/" + query, UriKind.Relative));
+            using var response = await client.GetAsync(
+                new Uri("/" + query, UriKind.Relative),
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(expectedStatus, response.StatusCode);
             if (expectedBody is not null)
-                Assert.Equal(expectedBody, await response.Content.ReadAsStringAsync());
+                Assert.Equal(expectedBody, await response.Content.ReadAsStringAsync(
+                    TestContext.Current.CancellationToken));
 
-            await app.StopAsync();
+            await app.StopAsync(TestContext.Current.CancellationToken);
         }
     }
 }

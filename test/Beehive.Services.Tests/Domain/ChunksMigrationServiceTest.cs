@@ -86,7 +86,7 @@ namespace Etherna.Beehive.Services.Domain
         public async Task StartsAMigrationAsABackgroundJob()
         {
             // Action.
-            var migration = await service.StartMigrationAsync();
+            var migration = await service.StartMigrationAsync(TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(JobId, migration.JobId);
@@ -102,10 +102,11 @@ namespace Etherna.Beehive.Services.Domain
         public async Task RefusesToStartAMigrationWhileAnotherOneRuns()
         {
             // Setup.
-            await service.StartMigrationAsync();
+            await service.StartMigrationAsync(TestContext.Current.CancellationToken);
 
             // Action and assert.
-            await Assert.ThrowsAsync<ResourceLockException>(() => service.StartMigrationAsync());
+            await Assert.ThrowsAsync<ResourceLockException>(() => service.StartMigrationAsync(
+                TestContext.Current.CancellationToken));
             Assert.Single(migrations);
         }
 
@@ -113,33 +114,33 @@ namespace Etherna.Beehive.Services.Domain
         public async Task StartsAMigrationAfterTheLastOneEnded()
         {
             // Setup.
-            var stopped = await service.StartMigrationAsync();
+            var stopped = await service.StartMigrationAsync(TestContext.Current.CancellationToken);
             stopped.Start(10, 0);
             stopped.StopOnRequest();
 
             // Action.
-            var migration = await service.StartMigrationAsync();
+            var migration = await service.StartMigrationAsync(TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(2, migrations.Count);
-            Assert.Equal(migration, await service.TryGetLatestMigrationAsync());
+            Assert.Equal(migration, await service.TryGetLatestMigrationAsync(TestContext.Current.CancellationToken));
         }
 
         [Fact]
         public async Task FailsAMigrationWhoseJobIsGoneAndLetsANewOneStart()
         {
             // Setup: the server running the job stopped.
-            var orphan = await service.StartMigrationAsync();
+            var orphan = await service.StartMigrationAsync(TestContext.Current.CancellationToken);
             hangfireJobsMonitorMock.Setup(m => m.IsJobActive(JobId)).Returns(false);
 
             // Action.
-            var latest = await service.TryGetLatestMigrationAsync();
+            var latest = await service.TryGetLatestMigrationAsync(TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(orphan, latest);
             Assert.Equal(ChunksMigrationState.Failed, orphan.State);
             hangfireJobsMonitorMock.Setup(m => m.IsJobActive(JobId)).Returns(true);
-            await service.StartMigrationAsync(); //not refused
+            await service.StartMigrationAsync(TestContext.Current.CancellationToken); //not refused
             Assert.Equal(2, migrations.Count);
         }
 
@@ -147,11 +148,11 @@ namespace Etherna.Beehive.Services.Domain
         public async Task AsksARunningMigrationToStop()
         {
             // Setup.
-            var migration = await service.StartMigrationAsync();
+            var migration = await service.StartMigrationAsync(TestContext.Current.CancellationToken);
             migration.Start(10, 0);
 
             // Action.
-            var result = await service.StopMigrationAsync(migration.Id);
+            var result = await service.StopMigrationAsync(migration.Id, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.NotNull(result.StopRequestedDateTime);
@@ -162,12 +163,12 @@ namespace Etherna.Beehive.Services.Domain
         public async Task AnswersAnEndedMigrationAsItIsOnAStop()
         {
             // Setup.
-            var migration = await service.StartMigrationAsync();
+            var migration = await service.StartMigrationAsync(TestContext.Current.CancellationToken);
             migration.Start(10, 0);
             migration.Complete();
 
             // Action.
-            var result = await service.StopMigrationAsync(migration.Id);
+            var result = await service.StopMigrationAsync(migration.Id, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Null(result.StopRequestedDateTime);
@@ -186,7 +187,7 @@ namespace Etherna.Beehive.Services.Domain
                 MongoDB.Bson.ObjectId.GenerateNewId(), "g", [1], DateTime.UtcNow));
 
             // Action.
-            var count = await service.CountDeprecatedChunksAsync();
+            var count = await service.CountDeprecatedChunksAsync(TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(1, count.LegacyChunks);

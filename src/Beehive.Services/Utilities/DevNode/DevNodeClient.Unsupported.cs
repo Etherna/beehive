@@ -19,7 +19,6 @@ using Etherna.SwarmSdk.Tools;
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -41,8 +40,11 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
             CancellationToken cancellationToken = default) =>
             throw NewUnsupportedException();
 
+        public IAsyncEnumerable<CheckPinsResult> CheckAllPinsAsync(CancellationToken cancellationToken = default) =>
+            throw NewUnsupportedException();
+
         public Task<CheckPinsResult> CheckPinsAsync(
-            SwarmReference? reference,
+            SwarmReference reference,
             CancellationToken cancellationToken = default) =>
             throw NewUnsupportedException();
 
@@ -124,7 +126,7 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
             CancellationToken cancellationToken = default) =>
             throw NewUnsupportedException();
 
-        public Task<HttpContentHeaders?> GetBytesHeadersAsync(
+        public Task<SwarmResponseHeaders> GetBytesHeadersAsync(
             SwarmReference reference,
             long? actTimestamp = null,
             string? actPublisher = null,
@@ -413,7 +415,7 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
             CancellationToken cancellationToken = default) =>
             throw NewUnsupportedException();
 
-        public Task<HttpContentHeaders?> TryGetFileHeadersAsync(
+        public Task<SwarmResponseHeaders?> TryGetFileHeadersAsync(
             SwarmAddress address,
             long? actTimestamp = null,
             string? actPublisher = null,

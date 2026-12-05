@@ -84,7 +84,10 @@ namespace Etherna.Beehive.Services.Domain
             db.AddChunk(unreferencedChunk);
 
             // Action.
-            var result = await service.CheckPinsAsync(pin.Reference!.Value, true);
+            var result = await service.CheckPinsAsync(
+                pin.Reference!.Value,
+                true,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             //the same counts of a check that writes, and nothing written
@@ -106,7 +109,10 @@ namespace Etherna.Beehive.Services.Domain
             db.AddChunk(unreferencedChunk);
 
             // Action.
-            var result = await service.CheckPinsAsync(pin.Reference!.Value, false);
+            var result = await service.CheckPinsAsync(
+                pin.Reference!.Value,
+                false,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.True(result.IsComplete);
@@ -124,7 +130,10 @@ namespace Etherna.Beehive.Services.Domain
             NewPin("aa00000000000000000000000000000000000000000000000000000000000007"); //the pin of another content
 
             // Action.
-            var result = await service.CheckPinsAsync(pin.Reference!.Value, false);
+            var result = await service.CheckPinsAsync(
+                pin.Reference!.Value,
+                false,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             //one result for the reference, and every chunk of it carrying both its pins, and no other one
@@ -148,7 +157,10 @@ namespace Etherna.Beehive.Services.Domain
             var checkResult = new PinCheckResult(pin.Reference!.Value, contentHashes.Length, [], [], 0);
 
             // Action.
-            var correctedPin = await service.CorrectPinAsync(declaredPin, checkResult);
+            var correctedPin = await service.CorrectPinAsync(
+                declaredPin,
+                checkResult,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Same(declaredPin, correctedPin);
@@ -167,7 +179,7 @@ namespace Etherna.Beehive.Services.Domain
             var checkResult = new PinCheckResult(pin.Reference!.Value, contentHashes.Length + 5, [], [], 0); //a total the pin doesn't take
 
             // Action.
-            var correctedPin = await service.CorrectPinAsync(pin, checkResult);
+            var correctedPin = await service.CorrectPinAsync(pin, checkResult, TestContext.Current.CancellationToken);
 
             // Assert.
             //nothing to write, no lock to take
@@ -186,7 +198,7 @@ namespace Etherna.Beehive.Services.Domain
             var checkResult = new PinCheckResult(pin.Reference!.Value, contentHashes.Length, [contentHashes[0]], [], 0);
 
             // Action.
-            var correctedPin = await service.CorrectPinAsync(pin, checkResult);
+            var correctedPin = await service.CorrectPinAsync(pin, checkResult, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Same(pin, correctedPin);
@@ -209,7 +221,10 @@ namespace Etherna.Beehive.Services.Domain
             db.AddChunk(NewChunkDocument(corruptChunk.Id, corruptPayload, false, pin));
 
             // Action.
-            var result = await service.CheckPinsAsync(pin.Reference!.Value, false);
+            var result = await service.CheckPinsAsync(
+                pin.Reference!.Value,
+                false,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.False(result.IsComplete);
@@ -231,7 +246,10 @@ namespace Etherna.Beehive.Services.Domain
             db.AddChunk(NewChunkDocument(hash, payload, false, pin));
 
             // Action.
-            var result = await service.CheckPinsAsync(pin.Reference!.Value, false);
+            var result = await service.CheckPinsAsync(
+                pin.Reference!.Value,
+                false,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.False(result.IsComplete);
@@ -253,7 +271,10 @@ namespace Etherna.Beehive.Services.Domain
             db.AddChunk(NewChunkDocument(soc.Hash, corruptPayload, true, pin));
 
             // Action.
-            var result = await service.CheckPinsAsync(pin.Reference!.Value, false);
+            var result = await service.CheckPinsAsync(
+                pin.Reference!.Value,
+                false,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(1, result.TotalChunks);
@@ -273,7 +294,10 @@ namespace Etherna.Beehive.Services.Domain
             db.AddLegacyChunk(legacyDocument);
 
             // Action.
-            var result = await service.CheckPinsAsync(pin.Reference!.Value, false);
+            var result = await service.CheckPinsAsync(
+                pin.Reference!.Value,
+                false,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.False(result.IsComplete);
@@ -291,7 +315,10 @@ namespace Etherna.Beehive.Services.Domain
             db.SwarmChunks.Remove(goneChunk);
 
             // Action.
-            var result = await service.CheckPinsAsync(pin.Reference!.Value, false);
+            var result = await service.CheckPinsAsync(
+                pin.Reference!.Value,
+                false,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.False(result.IsComplete);
@@ -309,7 +336,10 @@ namespace Etherna.Beehive.Services.Domain
             var (pin, contentHashes) = await NewPinnedContentAsync();
 
             // Action.
-            var result = await service.CheckPinsAsync(pin.Reference!.Value, false);
+            var result = await service.CheckPinsAsync(
+                pin.Reference!.Value,
+                false,
+                TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.True(contentHashes.Length > 130); //a three level content, not a tiny one
@@ -332,7 +362,7 @@ namespace Etherna.Beehive.Services.Domain
             var checkResult = new PinCheckResult(pin.Reference!.Value, contentHashes.Length, [missingHash], [invalidHash], 0);
 
             // Action.
-            var resetPin = await service.ResetPinAsync(pin.Id, checkResult);
+            var resetPin = await service.ResetPinAsync(pin.Id, checkResult, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Same(pin, resetPin);
@@ -355,7 +385,7 @@ namespace Etherna.Beehive.Services.Domain
                 pin.Reference!.Value, contentHashes.Length, [], [malformedHash], 0, malformedHash);
 
             // Action.
-            await service.ResetPinAsync(pin.Id, checkResult);
+            await service.ResetPinAsync(pin.Id, checkResult, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.NotEqual(ChunkPinState.Succeeded, pin.State);
@@ -390,19 +420,21 @@ namespace Etherna.Beehive.Services.Domain
         public async Task VerifiesThatThePinsCanBeCheckedOnlyWhileTheDeprecatedStoresAreEmpty()
         {
             // Action and assert.
-            await service.VerifyPinsCanBeCheckedAsync();
+            await service.VerifyPinsCanBeCheckedAsync(TestContext.Current.CancellationToken);
 
             //a chunk still in the deprecated chunks collection: a check would count it missing
             var legacyChunk = new FakeDeprecatedChunkStores.StoredLegacyChunk(
                 "000000000000000000000001", SwarmHash.Zero, [1], false, DateTime.UtcNow);
             deprecatedChunkStores.LegacyChunks.Add(legacyChunk);
-            await Assert.ThrowsAsync<DeprecatedChunksNotMigratedException>(() => service.VerifyPinsCanBeCheckedAsync());
+            await Assert.ThrowsAsync<DeprecatedChunksNotMigratedException>(() => service.VerifyPinsCanBeCheckedAsync(
+                TestContext.Current.CancellationToken));
             deprecatedChunkStores.LegacyChunks.Remove(legacyChunk);
 
             //a chunk still in the deprecated GridFS bucket
             deprecatedChunkStores.GridFsFiles.Add(new FakeDeprecatedChunkStores.StoredGridFsFile(
                 MongoDB.Bson.ObjectId.GenerateNewId(), "f", [1], DateTime.UtcNow));
-            await Assert.ThrowsAsync<DeprecatedChunksNotMigratedException>(() => service.VerifyPinsCanBeCheckedAsync());
+            await Assert.ThrowsAsync<DeprecatedChunksNotMigratedException>(() => service.VerifyPinsCanBeCheckedAsync(
+                TestContext.Current.CancellationToken));
         }
 
         // Helpers.

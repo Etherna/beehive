@@ -57,7 +57,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                     null,
                     compactLevel > 0,
                     pinContent,
-                    async (chunkStore, postageStamper) =>
+                    async (chunkStore, postageStamper, cancellationToken) =>
                     {
                         SwarmFeedBase swarmFeed = type switch
                         {
@@ -71,7 +71,8 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                             new Hasher(),
                             compactLevel,
                             postageStamper,
-                            chunkStore);
+                            chunkStore,
+                            cancellationToken);
                     });
 
                 return Results.Json(

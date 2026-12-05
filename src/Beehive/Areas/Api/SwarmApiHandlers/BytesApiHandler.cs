@@ -114,7 +114,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                     batchOwner: null,
                     useChunkCompaction: compactLevel > 0,
                     pinContent: pinContent,
-                    chunkingFuncAsync: async (chunkStore, postageStamper) =>
+                    chunkingFuncAsync: async (chunkStore, postageStamper, cancellationToken) =>
                     {
                         using var fileHasherPipeline = HasherPipelineBuilder.BuildNewHasherPipeline(
                             chunkStore,
@@ -123,7 +123,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                             encrypt,
                             compactLevel,
                             null);
-                        return await fileHasherPipeline.HashDataAsync(dataStream);
+                        return await fileHasherPipeline.HashDataAsync(dataStream, cancellationToken);
                     });
 
                 return Results.Json(

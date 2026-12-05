@@ -62,7 +62,9 @@ namespace Etherna.Beehive.Services.Utilities
             await using var store = NewStore(savingBufferLength);
 
             // Action.
-            var exception = await Assert.ThrowsAsync<MongoException>(() => store.AddAsync(NewChunk()));
+            var exception = await Assert.ThrowsAsync<MongoException>(() => store.AddAsync(
+                NewChunk(),
+                TestContext.Current.CancellationToken));
 
             // Assert.
             Assert.Same(dbFailure, exception);
@@ -76,10 +78,14 @@ namespace Etherna.Beehive.Services.Utilities
             // Setup.
             RefuseEveryWrite();
             await using var store = NewStore(savingBufferLength);
-            await Assert.ThrowsAsync<MongoException>(() => store.AddAsync(NewChunk()));
+            await Assert.ThrowsAsync<MongoException>(() => store.AddAsync(
+                NewChunk(),
+                TestContext.Current.CancellationToken));
 
             // Action.
-            var addException = await Assert.ThrowsAsync<MongoException>(() => store.AddAsync(NewChunk()));
+            var addException = await Assert.ThrowsAsync<MongoException>(() => store.AddAsync(
+                NewChunk(),
+                TestContext.Current.CancellationToken));
             var flushException = await Assert.ThrowsAsync<MongoException>(() => store.FlushSaveAsync());
 
             // Assert.
@@ -119,10 +125,12 @@ namespace Etherna.Beehive.Services.Utilities
             RefuseEveryWrite();
             var chunk = NewChunk();
             var store = NewStore(savingBufferLength: 1);
-            await Assert.ThrowsAsync<MongoException>(() => store.AddAsync(chunk));
+            await Assert.ThrowsAsync<MongoException>(() => store.AddAsync(
+                chunk,
+                TestContext.Current.CancellationToken));
 
             // Action.
-            var readBack = await store.GetAsync(chunk.Hash);
+            var readBack = await store.GetAsync(chunk.Hash, TestContext.Current.CancellationToken);
             await store.DisposeAsync();
 
             // Assert.
@@ -135,19 +143,39 @@ namespace Etherna.Beehive.Services.Utilities
         }
 
         [Fact]
+        public async Task DeclaresTheOverlaysOfTheNodesItReadsThrough()
+        {
+            // Setup.
+            await using var store = NewStore();
+            await using var sourceNodeStore = NewStore(sourceNode: nodeB);
+            await using var ownChunksStore = NewStore(readFromNodes: false);
+
+            // Action.
+            var overlays = await store.GetNodeOverlaysAsync(TestContext.Current.CancellationToken);
+            var sourceNodeOverlays = await sourceNodeStore.GetNodeOverlaysAsync(TestContext.Current.CancellationToken);
+            var ownChunksOverlays = await ownChunksStore.GetNodeOverlaysAsync(TestContext.Current.CancellationToken);
+
+            // Assert.
+            //the healthy nodes, a chunk read alone from the nearest; the source node only; none, as no node is read
+            Assert.Equal(new SwarmOverlayAddress[] { NodeAOverlay, NodeBOverlay }, overlays);
+            Assert.Equal(new SwarmOverlayAddress[] { NodeBOverlay }, sourceNodeOverlays);
+            Assert.Empty(ownChunksOverlays);
+        }
+
+        [Fact]
         public async Task DoesNotAskAnotherNodeForAChunkItsPartitionNodeDoesNotHold()
         {
             // Setup.
             //the other node holds the chunk, but the partition node already searched the network for it
             var chunk = NewChunk();
-            await OtherNodeOf(chunk.Hash).Chunks.AddAsync(chunk);
+            await OtherNodeOf(chunk.Hash).Chunks.AddAsync(chunk, TestContext.Current.CancellationToken);
             await using var store = NewStore();
 
             // Action.
-            var result = await store.GetAsync([chunk.Hash]);
+            var result = await store.GetAsync([chunk.Hash], cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
-            Assert.Empty(result);
+            Assert.Null(Assert.Single(result, r => r.Key == chunk.Hash).Value); //answered as not found
             Assert.Contains(chunk.Hash, PartitionNodeOf(chunk.Hash).RequestedHashes);
             Assert.Empty(OtherNodeOf(chunk.Hash).RequestedHashes);
             Assert.Empty(db.SwarmChunks);
@@ -168,7 +196,9 @@ namespace Etherna.Beehive.Services.Utilities
             await using var store = NewStore();
 
             // Action & assert.
-            var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(() => store.GetAsync([chunk.Hash]));
+            var exception = await Assert.ThrowsAsync<SwarmSdkApiException>(() => store.GetAsync(
+                [chunk.Hash],
+                cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal(500, exception.StatusCode);
             Assert.Empty(OtherNodeOf(chunk.Hash).RequestedHashes);
             Assert.DoesNotContain(logger.Events, e => e.Level >= LogLevel.Warning); //logged once, by who answers the failure
@@ -179,11 +209,11 @@ namespace Etherna.Beehive.Services.Utilities
         {
             // Setup.
             var chunk = NewChunk();
-            await PartitionNodeOf(chunk.Hash).Chunks.AddAsync(chunk);
+            await PartitionNodeOf(chunk.Hash).Chunks.AddAsync(chunk, TestContext.Current.CancellationToken);
             await using var store = NewStore();
 
             // Action.
-            var result = await store.GetAsync([chunk.Hash]);
+            var result = await store.GetAsync([chunk.Hash], cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(chunk.Hash, Assert.Single(result).Value?.Hash);
@@ -199,12 +229,12 @@ namespace Etherna.Beehive.Services.Utilities
             //a chunk of the chunks of 0.4.0, not migrated yet: a node holds it too
             var chunk = NewChunk();
             db.AddLegacyChunk(new LegacyChunk(chunk.Hash, chunk.SpanData, false));
-            await PartitionNodeOf(chunk.Hash).Chunks.AddAsync(chunk);
+            await PartitionNodeOf(chunk.Hash).Chunks.AddAsync(chunk, TestContext.Current.CancellationToken);
             await using var store = NewStore();
 
             // Action.
-            var single = await store.GetAsync(chunk.Hash);
-            var batch = await store.GetAsync([chunk.Hash]);
+            var single = await store.GetAsync(chunk.Hash, TestContext.Current.CancellationToken);
+            var batch = await store.GetAsync([chunk.Hash], cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Equal(chunk.SpanData.ToArray(), Assert.IsType<SwarmCac>(single).SpanData.ToArray());
@@ -219,14 +249,14 @@ namespace Etherna.Beehive.Services.Utilities
         {
             // Setup.
             var chunk = NewChunk();
-            await nodeB.Chunks.AddAsync(chunk);
+            await nodeB.Chunks.AddAsync(chunk, TestContext.Current.CancellationToken);
             await using var store = NewStore(sourceNode: nodeA);
 
             // Action.
-            var result = await store.GetAsync([chunk.Hash]);
+            var result = await store.GetAsync([chunk.Hash], cancellationToken: TestContext.Current.CancellationToken);
 
             // Assert.
-            Assert.Empty(result);
+            Assert.Null(Assert.Single(result, r => r.Key == chunk.Hash).Value); //answered as not found
             Assert.Contains(chunk.Hash, nodeA.RequestedHashes);
             Assert.Empty(nodeB.RequestedHashes);
         }
@@ -245,7 +275,7 @@ namespace Etherna.Beehive.Services.Utilities
             await using var store = NewStore(onSavingChunk: c => c.AddPin(savedPin));
 
             // Action.
-            await store.AddAsync(chunk);
+            await store.AddAsync(chunk, TestContext.Current.CancellationToken);
             await store.FlushSaveAsync();
 
             // Assert.
@@ -260,22 +290,27 @@ namespace Etherna.Beehive.Services.Utilities
             // Setup.
             //every node holds the chunk, beehive doesn't; another chunk is held by beehive
             var chunk = NewChunk();
-            await nodeA.Chunks.AddAsync(chunk);
-            await nodeB.Chunks.AddAsync(chunk);
+            await nodeA.Chunks.AddAsync(chunk, TestContext.Current.CancellationToken);
+            await nodeB.Chunks.AddAsync(chunk, TestContext.Current.CancellationToken);
             var heldChunk = NewChunk(1);
             db.AddChunk(new Chunk(heldChunk.Hash, heldChunk.GetFullPayloadToByteArray(), false));
             await using var store = NewStore(readFromNodes: false);
 
             // Action.
-            var foundChunks = await store.GetAsync([chunk.Hash, heldChunk.Hash]);
-            var isHeld = await store.HasChunkAsync(chunk.Hash);
+            var foundChunks = await store.GetAsync(
+                [chunk.Hash, heldChunk.Hash],
+                cancellationToken: TestContext.Current.CancellationToken);
+            var isHeld = await store.HasChunkAsync(chunk.Hash, TestContext.Current.CancellationToken);
 
             // Assert.
             //by each way of reading: the chunks asked together, the single one, and whether it is held
-            Assert.Equal(heldChunk.Hash, Assert.Single(foundChunks).Key);
-            await Assert.ThrowsAsync<KeyNotFoundException>(() => store.GetAsync(chunk.Hash));
+            Assert.Null(foundChunks[chunk.Hash]); //every chunk asked is answered, the one not found as null
+            Assert.Equal(heldChunk.Hash, Assert.Single(foundChunks, c => c.Value is not null).Key);
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => store.GetAsync(
+                chunk.Hash,
+                TestContext.Current.CancellationToken));
             Assert.False(isHeld);
-            Assert.True(await store.HasChunkAsync(heldChunk.Hash));
+            Assert.True(await store.HasChunkAsync(heldChunk.Hash, TestContext.Current.CancellationToken));
             Assert.Empty(nodeA.RequestedHashes);
             Assert.Empty(nodeB.RequestedHashes);
             Assert.Equal(heldChunk.Hash, Assert.Single(db.SwarmChunks).Id); //nothing saved

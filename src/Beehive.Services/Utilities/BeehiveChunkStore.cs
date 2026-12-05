@@ -59,7 +59,7 @@ namespace Etherna.Beehive.Services.Utilities
         Action<Chunk>? onSavingChunk = null,
         BeeNodeLiveInstance? sourceNode = null,
         bool readFromNodes = true)
-        : ReadOnlyChunkStoreBase, IAsyncDisposable, IChunkStore, IDisposable
+        : ReadOnlyChunkStoreBase, IAsyncDisposable, IChunkStore, IDisposable, IProximityAwareChunkStore
     {
         // Consts.
         public const int DefaultSavingBufferLength = 26000; //~100MB of data + intermediate chunks
@@ -237,6 +237,7 @@ namespace Etherna.Beehive.Services.Utilities
         {
             ArgumentNullException.ThrowIfNull(hashes);
             
+            // Every distinct hash asked is answered: a chunk not found is null.
             var missingHashes = new HashSet<SwarmHash>();
             var results = new Dictionary<SwarmHash, SwarmChunk?>();
             
@@ -244,7 +245,7 @@ namespace Etherna.Beehive.Services.Utilities
             foreach (var hash in hashes)
             {
                 if (chunkSavingBuffer.TryGetValue(hash, out var chunk))
-                    results.Add(hash, ToSwarmChunk(hash, chunk.Payload, chunk.IsSoc));
+                    results.TryAdd(hash, ToSwarmChunk(hash, chunk.Payload, chunk.IsSoc));
                 else
                     missingHashes.Add(hash);
             }
@@ -296,13 +297,32 @@ namespace Etherna.Beehive.Services.Utilities
             }
             
             // If it's not found, search on healthy bee nodes.
-            if (!readFromNodes)
-                return results;
-            var fromBeeNodes = await GetFromBeeNodesAsync(missingHashes, cancellationToken);
-            foreach (var (hash, chunk) in fromBeeNodes)
-                results.TryAdd(hash, chunk);
+            if (readFromNodes)
+            {
+                var fromBeeNodes = await GetFromBeeNodesAsync(missingHashes, cancellationToken);
+                foreach (var (hash, chunk) in fromBeeNodes)
+                    results.TryAdd(hash, chunk);
+            }
+            foreach (var hash in missingHashes)
+                results.TryAdd(hash, null);
             
             return results;
+        }
+
+        /// <summary>
+        /// The overlays of the nodes a chunk beehive doesn't hold is read from, for the Prox redundancy strategy:
+        /// the source node, or the healthy nodes, a chunk read alone from the one nearest to it. None when the store
+        /// doesn't read from the nodes, which fails the strategy
+        /// </summary>
+        public Task<IReadOnlyCollection<SwarmOverlayAddress>> GetNodeOverlaysAsync(
+            CancellationToken cancellationToken = default)
+        {
+            IReadOnlyCollection<SwarmOverlayAddress> overlays = !readFromNodes ? [] :
+                sourceNode is not null ? sourceNode.Status.Addresses is { } addresses ? [addresses.Overlay] : [] :
+                [.. beeNodeLiveManager.HealthyNodes
+                    .Where(n => n.Status.Addresses != null)
+                    .Select(n => n.Status.Addresses!.Overlay)];
+            return Task.FromResult(overlays);
         }
 
         public override async Task<bool> HasChunkAsync(
