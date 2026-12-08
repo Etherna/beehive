@@ -51,6 +51,7 @@ namespace Etherna.Beehive.Services.Domain
         private readonly Mock<IBackgroundJobClient> backgroundJobClientMock = new();
         private readonly List<ChunkPin> chunkPins = [];
         private readonly Mock<IHangfireJobsMonitor> hangfireJobsMonitorMock = new();
+        private readonly List<NodePinImport> importRecords = [];
         private readonly List<NodePinsImport> imports = [];
         private readonly Mock<ISwarmClient> nodeClientMock = new();
         private readonly Mock<IPinIntegrityService> pinIntegrityServiceMock = new();
@@ -80,6 +81,14 @@ namespace Etherna.Beehive.Services.Domain
                     imports.Add(import);
                 })
                 .Returns(Task.CompletedTask);
+            importsMock.Setup(r => r.FindOneAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((string id, CancellationToken _) => imports.Single(i => i.Id == id));
+            var importRecordsMock = new Mock<IRepository<NodePinImport, string>>();
+            importRecordsMock.Setup(r => r.QueryElementsAsync(
+                    It.IsAny<Func<IQueryable<NodePinImport>, Task<List<NodePinImport>>>>(),
+                    null))
+                .Returns((Func<IQueryable<NodePinImport>, Task<List<NodePinImport>>> query, AggregateOptions? _) =>
+                    query(InMemoryQueryable.Of(importRecords)));
             var chunkPinsMock = new Mock<IRepository<ChunkPin, string>>();
             chunkPinsMock.Setup(r => r.QueryElementsAsync(
                     It.IsAny<Func<IQueryable<ChunkPin>, Task<List<SwarmReference>>>>(),
@@ -88,6 +97,7 @@ namespace Etherna.Beehive.Services.Domain
                     query(InMemoryQueryable.Of(chunkPins)));
             var dbContextMock = new Mock<IBeehiveDbContext>();
             dbContextMock.Setup(c => c.ChunkPins).Returns(chunkPinsMock.Object);
+            dbContextMock.Setup(c => c.NodePinImports).Returns(importRecordsMock.Object);
             dbContextMock.Setup(c => c.NodePinsImports).Returns(importsMock.Object);
 
             // A registered node, alive.
@@ -140,6 +150,86 @@ namespace Etherna.Beehive.Services.Domain
             Assert.Equal(expectedDeleted, deletedImports);
             Assert.Equal(expectedLeft, string.Join(", ", imports.Where(i => i != otherNodeImport).Select(i => names[i])));
             Assert.Contains(otherNodeImport, imports);
+        }
+
+        [Theory]
+        [InlineData(true, NodePinsImportState.Running)]
+        [InlineData(false, NodePinsImportState.Failed)] //its job is gone
+        public async Task GetImportAnswersTheImportOfTheIdAndFailsItWhenOrphan(bool isJobActive, NodePinsImportState expectedState)
+        {
+            // Setup.
+            await service.StartImportAsync("nodeB", unpinImported: false);
+            var import = await service.StartImportAsync(NodeId, unpinImported: false);
+            import.Start();
+            hangfireJobsMonitorMock.Setup(m => m.IsJobActive(JobId)).Returns(isJobActive);
+
+            // Action.
+            var foundImport = await service.GetImportAsync(import.Id);
+
+            // Assert.
+            Assert.Same(import, foundImport);
+            Assert.Equal(expectedState, import.State);
+        }
+
+        [Fact]
+        public async Task GetPinImportsAnswersOnePageOfTheRecordsOfTheImportNewestFirst()
+        {
+            // Setup.
+            //five records of the import, and one of another import of the node
+            var otherImport = await service.StartImportAsync(NodeId, unpinImported: false);
+            otherImport.Start();
+            otherImport.Complete();
+            var import = await service.StartImportAsync(NodeId, unpinImported: false);
+            for (var seed = 1; seed <= 5; seed++)
+                AddImportRecord(import, seed, r => r.SetImported(3));
+            AddImportRecord(otherImport, 6, r => r.SetImported(3));
+
+            // Action.
+            var firstPage = await service.GetPinImportsAsync(NodeId, import.Id, null, 0, 2);
+            var lastPage = await service.GetPinImportsAsync(NodeId, import.Id, null, 2, 2);
+
+            // Assert.
+            Assert.Equal(["record-5", "record-4"], firstPage.Select(r => r.Id));
+            Assert.Equal(["record-1"], lastPage.Select(r => r.Id));
+        }
+
+        [Theory]
+        [InlineData(null, new[] { 3, 2, 1 })]
+        [InlineData(NodePinImportOutcome.AlreadyPinned, new[] { 2 })]
+        [InlineData(NodePinImportOutcome.Failed, new[] { 3 })]
+        [InlineData(NodePinImportOutcome.Imported, new[] { 1 })]
+        public async Task GetPinImportsAnswersTheRecordsOfTheAskedOutcomeOnly(NodePinImportOutcome? outcome, int[] expectedSeeds)
+        {
+            ArgumentNullException.ThrowIfNull(expectedSeeds);
+
+            // Setup.
+            //a record of each outcome
+            var import = await service.StartImportAsync(NodeId, unpinImported: false);
+            AddImportRecord(import, 1, r => r.SetImported(3));
+            AddImportRecord(import, 2, r => r.SetAlreadyPinned(3));
+            AddImportRecord(import, 3, r => r.SetFailed("1 chunks missing on the node"));
+
+            // Action.
+            var records = await service.GetPinImportsAsync(NodeId, import.Id, outcome, 0, 100);
+
+            // Assert.
+            Assert.Equal(expectedSeeds.Select(seed => $"record-{seed}"), records.Select(r => r.Id)); //newest first
+            if (outcome.HasValue)
+                Assert.All(records, r => Assert.Equal(outcome.Value, r.Outcome));
+        }
+
+        [Fact]
+        public async Task GetPinImportsAnswersNothingForAnImportOfAnotherNode()
+        {
+            // Setup.
+            var import = await service.StartImportAsync(NodeId, unpinImported: false);
+            AddImportRecord(import, 1, r => r.SetImported(3));
+
+            // Action.
+            var records = await service.GetPinImportsAsync("nodeB", import.Id, null, 0, 100);
+
+            // Assert.
+            Assert.Empty(records);
         }
 
         [Fact]
@@ -310,6 +400,19 @@ namespace Etherna.Beehive.Services.Domain
 
             // Assert.
             Assert.Null(latestImport);
+        }
+
+        // Helpers.
+        /// <summary>
+        /// Add to the db the record of a content in an import, each one a minute after the previous
+        /// </summary>
+        private void AddImportRecord(NodePinsImport import, int seed, Action<NodePinImport> setOutcome)
+        {
+            var record = new NodePinImport(import, import.NodeId, $"aa{seed:x62}");
+            ReflectionHelper.SetValue(record, r => r.Id, $"record-{seed}");
+            ReflectionHelper.SetValue(record, r => r.CreationDateTime, new DateTime(2026, 12, 6, 10, seed, 0, DateTimeKind.Utc));
+            setOutcome(record);
+            importRecords.Add(record);
         }
     }
 }

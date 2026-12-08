@@ -15,11 +15,16 @@
 using Etherna.Beehive.Domain.Exceptions;
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Services.Helpers;
+using Etherna.Beehive.Services.Tasks.Trigger;
 using Etherna.Beehive.Services.Utilities;
 using Etherna.MongoDB.Driver;
+using Etherna.Scrinium.Core;
 using Etherna.Scrinium.Core.Serialization.Modifiers;
 using Etherna.Scrinium.Core.Utility;
 using Etherna.SwarmSdk.Models;
+using Hangfire;
+using Hangfire.Common;
+using Hangfire.States;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using System;
@@ -39,6 +44,7 @@ namespace Etherna.Beehive.Services.Domain
         private const string NodeOverlay = "aa00000000000000000000000000000000000000000000000000000000000001";
 
         // Fields.
+        private readonly Mock<IBackgroundJobClient> backgroundJobClientMock = new();
         private readonly InMemoryBeehiveDb db = new();
         private readonly FakeBeeNode node = new(NodeId, NodeOverlay);
         private readonly List<FakeResourceLockLease> pinLeases = [];
@@ -66,6 +72,7 @@ namespace Etherna.Beehive.Services.Domain
                 });
 
             service = new PinService(
+                backgroundJobClientMock.Object,
                 beeNodeLiveManagerMock.Object,
                 db.DbContext,
                 NullLogger<PinService>.Instance,
@@ -167,6 +174,94 @@ namespace Etherna.Beehive.Services.Domain
             Assert.Equal(0, result.Pin.TotPinnedChunks);
             Assert.Equal(node.Chunks.AllChunks.Count, result.Pin.MissingChunks.Count());
             Assert.Empty(node.RequestedHashes); //nothing was read from the node
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task PinAsksAgainForThePinningOfAPinNotSucceededWithoutCreatingAnotherOne(bool isProcessed)
+        {
+            // Setup.
+            var reference = await TestContents.UploadContentAsync(node.Chunks);
+            var pin = NewPin(reference);
+            if (isProcessed)
+                pin.UpdateProcessed([node.Chunks.AllChunks.Keys.First()], 0);
+
+            // Action.
+            var wasAlreadyPinned = await service.PinAsync(reference, inBackground: true);
+
+            // Assert.
+            Assert.False(wasAlreadyPinned);
+            Assert.Same(pin, Assert.Single(db.ChunkPins));
+            backgroundJobClientMock.Verify(
+                c => c.Create(
+                    It.Is<Job>(j => j.Type == typeof(IPinChunksTask) && (string)j.Args[0] == pin.Id),
+                    It.IsAny<IState>()),
+                Times.Once);
+            Assert.Empty(node.RequestedHashes); //the content is read by the job, not here
+        }
+
+        [Fact]
+        public async Task PinCreatesThePinOfAReferenceAndPinsItsContentBeforeReturning()
+        {
+            // Setup.
+            var reference = await TestContents.UploadContentAsync(node.Chunks);
+
+            // Action.
+            var wasAlreadyPinned = await service.PinAsync(reference, inBackground: false);
+
+            // Assert.
+            Assert.False(wasAlreadyPinned);
+            var pin = Assert.Single(db.ChunkPins);
+            Assert.Equal(reference, pin.Reference);
+            Assert.Equal(ChunkPinState.Succeeded, pin.State);
+            Assert.Equal(node.Chunks.AllChunks.Count, db.SwarmChunks.Count);
+            Assert.All(db.SwarmChunks, c => Assert.Equal([pin], c.Pins));
+            backgroundJobClientMock.Verify(c => c.Create(It.IsAny<Job>(), It.IsAny<IState>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task PinInBackgroundCreatesThePinAndLeavesItsContentToAJob()
+        {
+            // Setup.
+            var reference = await TestContents.UploadContentAsync(node.Chunks);
+
+            // Action.
+            var wasAlreadyPinned = await service.PinAsync(reference, inBackground: true);
+
+            // Assert.
+            Assert.False(wasAlreadyPinned);
+            var pin = Assert.Single(db.ChunkPins);
+            Assert.Equal(reference, pin.Reference);
+            Assert.Equal(ChunkPinState.Unprocessed, pin.State);
+            Assert.Empty(db.SwarmChunks);
+            backgroundJobClientMock.Verify(
+                c => c.Create(
+                    It.Is<Job>(j => j.Type == typeof(IPinChunksTask) && (string)j.Args[0] == pin.Id),
+                    It.IsAny<IState>()),
+                Times.Once);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task PinLeavesAPinDeclaredSucceededAsItIs(bool inBackground)
+        {
+            // Setup.
+            //the node holds the content, beehive none of its chunks: the pin says otherwise, and is trusted
+            var reference = await TestContents.UploadContentAsync(node.Chunks);
+            var pin = NewPin(reference);
+            pin.UpdateProcessed([], 3);
+
+            // Action.
+            var wasAlreadyPinned = await service.PinAsync(reference, inBackground);
+
+            // Assert.
+            Assert.True(wasAlreadyPinned);
+            Assert.Same(pin, Assert.Single(db.ChunkPins));
+            Assert.Empty(node.RequestedHashes);
+            Assert.Empty(pinLeases);
+            backgroundJobClientMock.Verify(c => c.Create(It.IsAny<Job>(), It.IsAny<IState>()), Times.Never);
         }
 
         [Fact]
@@ -353,6 +448,108 @@ namespace Etherna.Beehive.Services.Domain
             Assert.Equal(soc.Hash, chunk.Id);
             Assert.True(chunk.IsSoc);
             Assert.Contains(pin, chunk.Pins);
+        }
+
+        [Fact]
+        public async Task TryDeletePinByIdAnswersFalseForAPinBeehiveDoesNotHave()
+        {
+            // Action.
+            var deleted = await service.TryDeletePinByIdAsync("unknown");
+
+            // Assert.
+            Assert.False(deleted);
+            Assert.Empty(pinLeases);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task TryDeletePinByIdDeletesThePinUnderItsLockWithOrWithoutAReference(bool hasReference)
+        {
+            // Setup.
+            //a pin of a content, or the one an upload left without a reference and expired, beside another pin
+            var pin = new ChunkPin(hasReference ? new SwarmReference(NodeOverlay) : (SwarmReference?)null);
+            if (!hasReference)
+                ReflectionHelper.SetValue(pin, p => p.CreationDateTime, DateTime.UtcNow.AddHours(-25));
+            db.AddPin(pin);
+            var otherPin = new ChunkPin(null);
+            db.AddPin(otherPin);
+
+            // Action.
+            var deleted = await service.TryDeletePinByIdAsync(pin.Id);
+
+            // Assert.
+            Assert.True(deleted);
+            db.ChunkPinsMock.Verify(
+                r => r.DeleteAsync(pin, It.IsAny<FilterDefinition<ChunkPin>[]?>(), It.IsAny<CancellationToken>()),
+                Times.Once);
+            db.ChunkPinsMock.Verify(
+                r => r.DeleteAsync(otherPin, It.IsAny<FilterDefinition<ChunkPin>[]?>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+            Assert.True(Assert.Single(pinLeases).IsReleased);
+        }
+
+        [Fact]
+        public async Task TryDeletePinByIdRefusesAPinWithoutAReferenceBeforeItExpires()
+        {
+            // Setup.
+            //the pin an upload creates before it knows its content, while the upload may still run
+            var pin = new ChunkPin(null);
+            db.AddPin(pin);
+
+            // Action and assert.
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.TryDeletePinByIdAsync(pin.Id));
+            db.ChunkPinsMock.Verify(
+                r => r.DeleteAsync(It.IsAny<ChunkPin>(), It.IsAny<FilterDefinition<ChunkPin>[]?>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+            Assert.Empty(pinLeases);
+        }
+
+        [Fact]
+        public async Task TryDeletePinDeletesAPinOfTheReference()
+        {
+            // Setup.
+            var reference = new SwarmReference(NodeOverlay);
+            var pin = NewPin(reference);
+            db.AddPin(new ChunkPin(null));
+
+            // Action.
+            var deleted = await service.TryDeletePinAsync(reference);
+            var deletedUnknown = await service.TryDeletePinAsync(
+                new SwarmReference("bb00000000000000000000000000000000000000000000000000000000000002"));
+
+            // Assert.
+            Assert.True(deleted);
+            Assert.False(deletedUnknown);
+            db.ChunkPinsMock.Verify(
+                r => r.DeleteAsync(pin, It.IsAny<FilterDefinition<ChunkPin>[]?>(), It.IsAny<CancellationToken>()),
+                Times.Once);
+            db.ChunkPinsMock.Verify(
+                r => r.DeleteAsync(It.IsAny<ChunkPin>(), It.IsAny<FilterDefinition<ChunkPin>[]?>(), It.IsAny<CancellationToken>()),
+                Times.Once);
+        }
+
+        [Fact]
+        public async Task TryEnqueuePinChunksLeavesThePinningOfAPinToAJobAndAnswersFalseForAPinBeehiveDoesNotHave()
+        {
+            // Setup.
+            var reference = await TestContents.UploadContentAsync(node.Chunks);
+            var pin = NewPin(reference);
+
+            // Action.
+            var enqueued = await service.TryEnqueuePinChunksAsync(pin.Id);
+            var enqueuedUnknown = await service.TryEnqueuePinChunksAsync("unknown");
+
+            // Assert.
+            Assert.True(enqueued);
+            Assert.False(enqueuedUnknown);
+            backgroundJobClientMock.Verify(
+                c => c.Create(
+                    It.Is<Job>(j => j.Type == typeof(IPinChunksTask) && (string)j.Args[0] == pin.Id),
+                    It.IsAny<IState>()),
+                Times.Once);
+            backgroundJobClientMock.Verify(c => c.Create(It.IsAny<Job>(), It.IsAny<IState>()), Times.Once); //none for the unknown pin
+            Assert.Empty(node.RequestedHashes); //the content is read by the job, not here
         }
 
         // Helpers.

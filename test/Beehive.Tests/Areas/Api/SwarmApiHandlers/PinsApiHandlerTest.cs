@@ -17,14 +17,12 @@ using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Helpers;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services.Domain;
-using Etherna.Beehive.Services.Tasks.Trigger;
 using Etherna.Beehive.Services.Utilities.Models;
 using Etherna.MongoDB.Driver;
 using Etherna.Scrinium.Core;
 using Etherna.Scrinium.Core.Repositories;
 using Etherna.Scrinium.Core.Utility;
 using Etherna.SwarmSdk.Models;
-using Hangfire;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -53,7 +51,6 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         private readonly List<ChunkPin> chunkPins = [];
         private readonly Mock<IBeehiveDbContext> dbContextMock = new();
         private readonly PinsApiHandler handler;
-        private readonly Mock<IPinChunksTask> pinChunksTaskMock = new();
         private readonly Mock<IPinIntegrityService> pinIntegrityServiceMock = new();
         private readonly Mock<IPinService> pinServiceMock = new();
 
@@ -99,10 +96,23 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                     It.IsAny<TimeSpan?>()))
                 .ReturnsAsync(() => new Mock<IResourceLockLease>().Object);
 
-            // The pinning itself is the task's: here every pin succeeds.
-            pinChunksTaskMock.Setup(t => t.RunAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .Callback((string pinId, CancellationToken _) => chunkPins.Single(p => p.Id == pinId).UpdateProcessed([], 3))
-                .Returns(Task.CompletedTask);
+            // The pinning of a reference is the pin service's: here it creates the pin of a reference that has
+            // none, leaves a succeeded one as it is, and every pinning succeeds, before returning or not.
+            pinServiceMock.Setup(s => s.PinAsync(It.IsAny<SwarmReference>(), It.IsAny<bool>()))
+                .ReturnsAsync((SwarmReference reference, bool _) =>
+                {
+                    var pin = chunkPins.FirstOrDefault(p => p.Reference == reference);
+                    if (pin is null)
+                    {
+                        pin = new ChunkPin(reference);
+                        ReflectionHelper.SetValue(pin, p => p.Id, Guid.NewGuid().ToString());
+                        chunkPins.Add(pin);
+                    }
+                    else if (pin.State == ChunkPinState.Succeeded)
+                        return true;
+                    pin.UpdateProcessed([], 3);
+                    return false;
+                });
 
             // The check of a pin: the reference of the test whole, the other one with a chunk missing. Its
             // correction leaves a pin found incomplete not succeeded, and declares succeeded one found whole. The
@@ -124,10 +134,8 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 .ReturnsAsync(() => new Mock<IResourceLockLease>().Object);
 
             handler = new PinsApiHandler(
-                new Mock<IBackgroundJobClient>().Object,
                 dbContextMock.Object,
                 NullLogger<PinsApiHandler>.Instance,
-                pinChunksTaskMock.Object,
                 pinIntegrityServiceMock.Object,
                 pinServiceMock.Object);
         }
@@ -384,7 +392,8 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             Assert.Equal(StatusCodes.Status200OK, statusCode);
             Assert.Equal("application/json; charset=utf-8", contentType);
             Assert.Equal("""{"code":200,"message":"OK"}""", body);
-            pinChunksTaskMock.Verify(t => t.RunAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never); //nothing to pin again
+            pinServiceMock.Verify(s => s.PinAsync(Reference, false), Times.Once); //asked to pin before answering, as bee
+            pinServiceMock.Verify(s => s.TryDeletePinAsync(It.IsAny<SwarmReference>()), Times.Never);
         }
 
         [Fact]
@@ -392,10 +401,14 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         {
             // Setup.
             //the pinning ends with a chunk missing: bee has no pin of a content it doesn't hold in full
-            pinChunksTaskMock.Setup(t => t.RunAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .Callback((string pinId, CancellationToken _) =>
-                    chunkPins.Single(p => p.Id == pinId).UpdateProcessed([MissingChunkHash], 2))
-                .Returns(Task.CompletedTask);
+            pinServiceMock.Setup(s => s.PinAsync(Reference, false))
+                .ReturnsAsync(() =>
+                {
+                    var pin = new ChunkPin(Reference);
+                    pin.UpdateProcessed([MissingChunkHash], 2);
+                    chunkPins.Add(pin);
+                    return false;
+                });
 
             // Action.
             var result = await handler.CreatePinBeeAsync(Reference);

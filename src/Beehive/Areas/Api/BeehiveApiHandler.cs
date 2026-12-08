@@ -21,7 +21,6 @@ using Etherna.Beehive.Services.Domain;
 using Etherna.Beehive.Services.Extensions;
 using Etherna.Beehive.Services.Utilities;
 using Etherna.MongoDB.Driver.Linq;
-using Etherna.Scrinium.Core.Extensions;
 using Etherna.SwarmSdk.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -168,14 +167,12 @@ namespace Etherna.Beehive.Areas.Api
         public Task<IResult> GetNodePinImportsAsync(string id, string importId, bool failedOnly, int page, int take) =>
             ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
             {
-                ArgumentNullException.ThrowIfNull(id);
-                ArgumentNullException.ThrowIfNull(importId);
-
-                var records = await beehiveDbContext.NodePinImports.QueryElementsAsync(elements =>
-                    elements.Where(r => r.NodeId == id && r.Import.Id == importId)
-                        .Where(r => !failedOnly || r.FailureReason != null)
-                        .PaginateDescending(r => r.CreationDateTime, page, take)
-                        .ToListAsync());
+                var records = await nodePinsImportService.GetPinImportsAsync(
+                    id,
+                    importId,
+                    failedOnly ? NodePinImportOutcome.Failed : null,
+                    page,
+                    take);
 
                 // What the node holds right now, when it can be asked.
                 var pinnedOnNode = await TryGetPinnedOnNodeAsync(id);
@@ -220,21 +217,7 @@ namespace Etherna.Beehive.Areas.Api
         public Task<IResult> GetPinsCheckPinsAsync(string id, PinCheckOutcome? outcome, int page, int take, CancellationToken cancellationToken) =>
             ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
             {
-                ArgumentNullException.ThrowIfNull(id);
-
-                // An outcome is read from what its record stores.
-                var records = await beehiveDbContext.PinChecks.QueryElementsAsync(elements =>
-                    (outcome switch
-                    {
-                        PinCheckOutcome.Complete => elements.Where(r => r.FailureReason == null && r.InvalidChunks == 0 && r.MissingChunks == 0),
-                        PinCheckOutcome.Failed => elements.Where(r => r.FailureReason != null),
-                        PinCheckOutcome.Incomplete => elements.Where(r => r.FailureReason == null && r.InvalidChunks == 0 && r.MissingChunks > 0),
-                        PinCheckOutcome.Invalid => elements.Where(r => r.FailureReason == null && r.InvalidChunks > 0),
-                        _ => elements
-                    })
-                    .Where(r => r.ParentCheck.Id == id)
-                    .PaginateDescending(r => r.CreationDateTime, page, take)
-                    .ToListAsync(cancellationToken));
+                var records = await pinsCheckService.GetPinChecksAsync(id, outcome, page, take, cancellationToken);
 
                 return Results.Json(
                     records.Select(r => new PinCheckDto(r)),

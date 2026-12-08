@@ -58,6 +58,16 @@ namespace Etherna.Beehive.Services.Domain
             return imports.Count;
         }
 
+        public async Task<NodePinsImport> GetImportAsync(string importId)
+        {
+            ArgumentNullException.ThrowIfNull(importId);
+
+            var import = await dbContext.NodePinsImports.FindOneAsync(importId);
+            await FailIfJobIsGoneAsync(import);
+
+            return import;
+        }
+
         public async Task<IReadOnlyList<NodePinsImport>> GetImportsAsync(int page, int take, string? nodeId = null)
         {
             var imports = await dbContext.NodePinsImports.QueryElementsAsync(elements =>
@@ -72,6 +82,33 @@ namespace Etherna.Beehive.Services.Domain
                 await FailIfJobIsGoneAsync(import);
 
             return imports;
+        }
+
+        public async Task<IReadOnlyList<NodePinImport>> GetPinImportsAsync(
+            string nodeId,
+            string importId,
+            NodePinImportOutcome? outcome,
+            int page,
+            int take)
+        {
+            ArgumentNullException.ThrowIfNull(nodeId);
+            ArgumentNullException.ThrowIfNull(importId);
+
+            // An outcome is read from what its record stores.
+            return await dbContext.NodePinImports.QueryElementsAsync(elements =>
+            {
+                IQueryable<NodePinImport> recordsOfOutcome = outcome switch
+                {
+                    NodePinImportOutcome.AlreadyPinned => elements.Where(r => r.FailureReason == null && r.WasAlreadyPinned),
+                    NodePinImportOutcome.Failed => elements.Where(r => r.FailureReason != null),
+                    NodePinImportOutcome.Imported => elements.Where(r => r.FailureReason == null && !r.WasAlreadyPinned),
+                    _ => elements
+                };
+                return recordsOfOutcome
+                    .Where(r => r.NodeId == nodeId && r.Import.Id == importId)
+                    .PaginateDescending(r => r.CreationDateTime, page, take)
+                    .ToListAsync();
+            });
         }
 
         public async Task<NodePinsSnapshot> GetPinsSnapshotAsync(string nodeId)

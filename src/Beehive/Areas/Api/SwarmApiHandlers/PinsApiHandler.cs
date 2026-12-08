@@ -19,28 +19,22 @@ using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services.Domain;
 using Etherna.Beehive.Services.Extensions;
-using Etherna.Beehive.Services.Tasks.Trigger;
-using Etherna.Beehive.Services.Utilities.Models;
 using Etherna.MongoDB.Driver.Linq;
 using Etherna.Scrinium.Core.Extensions;
 using Etherna.SwarmSdk.Models;
-using Hangfire;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
-using System.Threading;
 using System.Threading.Tasks;
 
 namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
 {
     public sealed class PinsApiHandler(
-        IBackgroundJobClient backgroundJobClient,
         IBeehiveDbContext dbContext,
         ILogger<PinsApiHandler> logger,
-        IPinChunksTask pinChunksTask,
         IPinIntegrityService pinIntegrityService,
         IPinService pinService)
         : IPinsApiHandler
@@ -135,7 +129,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
             {
                 // Try to create pin. A reference already pinned is bee's 200, a new pin its 201: bee's status bodies.
-                if (await CreatePinHelperAsync(reference, false))
+                if (await pinService.PinAsync(reference, inBackground: false))
                     return Results.Json(
                         new BeeStatusDto(StatusCodes.Status200OK, "OK"),
                         CommonConsts.SwarmJsonSerializerOptions);
@@ -158,7 +152,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         public Task<IResult> CreatePinBeehiveAsync(SwarmReference reference) =>
             ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
             {
-                await CreatePinHelperAsync(reference, true);
+                await pinService.PinAsync(reference, inBackground: true);
                 return Results.Ok();
             });
 
@@ -228,37 +222,5 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                         pin.TotPinnedChunks),
                     CommonConsts.SwarmJsonSerializerOptions);
             });
-
-        // Helpers.
-        /// <returns>True when the reference was already pinned, and nothing was done</returns>
-        private async Task<bool> CreatePinHelperAsync(SwarmReference chunkRef, bool runBackgroundTask)
-        {
-            // Try find pin with this hash.
-            var pin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Reference == chunkRef);
-            
-            // If doesn't exist create it.
-            if (pin is null)
-            {
-                pin = new ChunkPin(chunkRef);
-                await dbContext.ChunkPins.CreateAsync(pin);
-            }
-            else
-            {
-                if (pin.State == ChunkPinState.Succeeded)
-                    return true;
-            }
-            
-            if (runBackgroundTask)
-            {
-                backgroundJobClient.Enqueue<IPinChunksTask>(
-                    t => t.RunAsync(pin.Id, CancellationToken.None));
-            }
-            else
-            {
-                await pinChunksTask.RunAsync(pin.Id, CancellationToken.None);
-            }
-
-            return false;
-        }
     }
 }

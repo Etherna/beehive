@@ -111,7 +111,11 @@ namespace Etherna.Beehive.Persistence
                             .Ascending(i => i.NodeId)
                             .Descending(i => i.CreationDateTime),
                         new CreateIndexOptions<NodePinImport>()),
-                    (Builders<NodePinImport>.IndexKeys.Ascending(i => i.Import.Id),
+                    (Builders<NodePinImport>.IndexKeys //the records of an import, newest first: in place of the automatic index of the reference
+                            .Ascending(i => i.Import.Id)
+                            .Descending(i => i.CreationDateTime),
+                        new CreateIndexOptions<NodePinImport>()),
+                    (Builders<NodePinImport>.IndexKeys.Ascending(i => i.Reference), //the imports of a content
                         new CreateIndexOptions<NodePinImport>())
                 ]
             });
@@ -126,7 +130,17 @@ namespace Etherna.Beehive.Persistence
                         new CreateIndexOptions<NodePinsImport>())
                 ]
             });
-        public IRepository<PinCheck, string> PinChecks { get; } = new Repository<PinCheck, string>("pinChecks");
+        public IRepository<PinCheck, string> PinChecks { get; } =
+            new Repository<PinCheck, string>(new RepositoryOptions<PinCheck>("pinChecks")
+            {
+                IndexBuilders =
+                [
+                    (Builders<PinCheck>.IndexKeys //the records of a check, newest first: in place of the automatic index of the reference
+                            .Ascending(r => r.ParentCheck.Id)
+                            .Descending(r => r.CreationDateTime),
+                        new CreateIndexOptions<PinCheck>())
+                ]
+            });
         public IRepository<PinsCheck, string> PinsChecks { get; } =
             new Repository<PinsCheck, string>(new RepositoryOptions<PinsCheck>("pinsChecks")
             {
