@@ -42,6 +42,19 @@ namespace Etherna.Beehive.Services.Domain
         ISerializerModifierAccessor serializerModifierAccessor)
         : IDataService
     {
+        // Consts.
+        /// <summary>
+        /// The push queue refs of an upload created in one transaction
+        /// </summary>
+        /// <remarks>
+        /// The refs of an upload carry the same batch id: created in one transaction they pile up, uncommitted, at
+        /// one point of the index on it. Past about 32,500 of them MongoDB rewrites their page at every insert,
+        /// without being able to evict it, and aborts the transaction at its 60 seconds of life. Only a batch id
+        /// sorting after every other in the queue is spared: its page splits in memory.
+        /// </remarks>
+        public const int PushRefsCreationBatchSize = 5000;
+
+        // Methods.
         public async Task<SwarmReference> UploadAsync(
             PostageBatchId batchId,
             EthAddress? batchOwner,
@@ -100,9 +113,11 @@ namespace Etherna.Beehive.Services.Domain
                 await dbContext.ChunkPins.CreateAsync(pin);
             }
 
-            // Upload.
+            // Upload. The chunks it creates leave the db context once the chunking ends: every creation ends with a
+            // save of the db context, which compares each model created on it with its document.
             ConcurrentBag<PushingChunkRef> chunkRefs = [];
             SwarmReference rootReference;
+            using (dbContext.StartTransientModelsScope())
             await using (
                 var dbChunkStore = new BeehiveChunkStore(
                     beeNodeLiveManager,
@@ -139,8 +154,11 @@ namespace Etherna.Beehive.Services.Domain
                 postageStampsCache.Select(s => s.ChunkHash).ToHashSet(),
                 postageStamper);
 
-            // Confirm chunk's push.
-            await dbContext.ChunkPushQueue.CreateAsync(chunkRefs);
+            // Confirm chunk's push, in bounded batches. A failure leaves the batches before it in the queue: their
+            // chunks, stored and stamped, are pushed.
+            foreach (var refs in chunkRefs.Chunk(PushRefsCreationBatchSize))
+                using (dbContext.StartTransientModelsScope()) //the refs of a batch leave the db context with it
+                    await dbContext.ChunkPushQueue.CreateAsync(refs);
 
             // Update pin, if required.
             if (pin != null)
