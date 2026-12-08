@@ -45,6 +45,7 @@ namespace Etherna.Beehive.Services.Utilities
             _ = AcceptForeverAsync();
 
             manager = new BeeNodeLiveManager(
+                new OptionsWrapper<BeeNodesOptions>(new BeeNodesOptions()),
                 new OptionsWrapper<DevNodeOptions>(new DevNodeOptions()),
                 NullLogger<BeeNodeLiveManager>.Instance,
                 new Mock<IServiceScopeFactory>().Object);
@@ -69,6 +70,7 @@ namespace Etherna.Beehive.Services.Utilities
                 .Throws(new InvalidOperationException("Waiting for suitable server to become available"));
             var logger = new CapturingLogger<BeeNodeLiveManager>();
             using var failingManager = new BeeNodeLiveManager(
+                new OptionsWrapper<BeeNodesOptions>(new BeeNodesOptions()),
                 new OptionsWrapper<DevNodeOptions>(new DevNodeOptions()),
                 logger,
                 scopeFactoryMock.Object);

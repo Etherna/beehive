@@ -377,9 +377,6 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
         public Task StakeWithdrawableGetAsync(CancellationToken cancellationToken = default) =>
             throw NewUnsupportedException();
 
-        public Task<StatusNode> StatusNodeAsync(CancellationToken cancellationToken = default) =>
-            throw NewUnsupportedException();
-
         public Task<StatusNode[]> StatusPeersAsync(CancellationToken cancellationToken = default) =>
             throw NewUnsupportedException();
 

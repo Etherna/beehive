@@ -63,14 +63,14 @@ namespace Etherna.Beehive.Services.Domain
             ulong? gasLimit,
             XDaiValue? gasPrice)
         {
-            // Select node.
+            // Select node: an isolated node would stamp chunks it can't push to the network.
             var beeNodeInstance = await beeNodeLiveManager.TrySelectHealthyNodeAsync(
                 BeeNodeSelectionMode.RoundRobin,
                 "buyPostageBatch",
-                node => Task.FromResult(node.IsBatchCreationEnabled));
+                node => Task.FromResult(node.IsBatchCreationEnabled && !node.Status.IsIsolated));
 
             if (beeNodeInstance is null)
-                throw new InvalidOperationException("No healthy nodes available for batch creation");
+                throw new BeeNodeUnavailableException("No node can create the batch: every node is not alive, isolated, or not enabled to create batches");
 
             // Buy postage.
             var (batchId, txHash) = await beeNodeInstance.Client.BuyPostageBatchAsync(

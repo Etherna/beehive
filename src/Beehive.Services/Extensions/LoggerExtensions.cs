@@ -22,7 +22,7 @@ namespace Etherna.Beehive.Services.Extensions
 {
     /*
      * Always group similar log delegates by type, always use incremental event ids.
-     * Last event id is: 94
+     * Last event id is: 98
      */
     public static class LoggerExtensions
     {
@@ -112,6 +112,12 @@ namespace Etherna.Beehive.Services.Extensions
                 LogLevel.Information,
                 new EventId(35, nameof(BeeNodeAlive)),
                 "Node {NodeId} is alive");
+
+        private static readonly Action<ILogger, string, int, bool, Exception> _beeNodeNoLongerIsolated =
+            LoggerMessage.Define<string, int, bool>(
+                LogLevel.Information,
+                new EventId(96, nameof(BeeNodeNoLongerIsolated)),
+                "Node {NodeId} is no longer isolated: {ConnectedPeers} connected peers, reachable {IsReachable}");
 
         private static readonly Action<ILogger, int, BzzValue, Exception> _cashoutAllNodesChequesTaskCompleted =
             LoggerMessage.Define<int, BzzValue>(
@@ -372,6 +378,12 @@ namespace Etherna.Beehive.Services.Extensions
                 new EventId(52, nameof(BeeNodeNotAlive)),
                 "Node {NodeId} is not alive: {Reason}");
 
+        private static readonly Action<ILogger, string, Exception> _beeNodeStatusUnavailable =
+            LoggerMessage.Define<string>(
+                LogLevel.Warning,
+                new EventId(97, nameof(BeeNodeStatusUnavailable)),
+                "Node {NodeId} didn't answer its status: it can't be told in the network, and counts as isolated");
+
         private static readonly Action<ILogger, string, string, Exception> _chequeCashoutFailed =
             LoggerMessage.Define<string, string>(
                 LogLevel.Warning,
@@ -516,7 +528,19 @@ namespace Etherna.Beehive.Services.Extensions
                 new EventId(63, nameof(PostageBatchPushesDeferredOnNodeFailure)),
                 "Pushes of Postage Batch with Id {PostageBatchId} deferred: its owner node {NodeId} failed the push of chunk {Hash}");
 
+        private static readonly Action<ILogger, PostageBatchId, string, Exception> _postageBatchPushesDeferredOnNodeIsolated =
+            LoggerMessage.Define<PostageBatchId, string>(
+                LogLevel.Warning,
+                new EventId(98, nameof(PostageBatchPushesDeferredOnNodeIsolated)),
+                "Pushes of Postage Batch with Id {PostageBatchId} deferred: its owner node {NodeId} is isolated");
+
         //*** ERROR LOGS ***
+        private static readonly Action<ILogger, string, string, Exception> _beeNodeIsolated =
+            LoggerMessage.Define<string, string>(
+                LogLevel.Error,
+                new EventId(95, nameof(BeeNodeIsolated)),
+                "Node {NodeId} is isolated: {Reason}. Chunk pushes and batch purchases skip it");
+
         private static readonly Action<ILogger, Exception> _beeNodesHeartbeatFailed =
             LoggerMessage.Define(
                 LogLevel.Error,
@@ -596,14 +620,23 @@ namespace Etherna.Beehive.Services.Extensions
         public static void BeeNodeCallFailed(this ILogger logger, string nodeId, string operation, string reason, Exception exception) =>
             _beeNodeCallFailed(logger, nodeId, operation, reason, exception);
 
+        public static void BeeNodeIsolated(this ILogger logger, string nodeId, string reason) =>
+            _beeNodeIsolated(logger, nodeId, reason, null!);
+
         public static void BeeNodeLiveInstanceRemoved(this ILogger logger, string nodeId) =>
             _beeNodeLiveInstanceRemoved(logger, nodeId, null!);
+
+        public static void BeeNodeNoLongerIsolated(this ILogger logger, string nodeId, int connectedPeers, bool isReachable) =>
+            _beeNodeNoLongerIsolated(logger, nodeId, connectedPeers, isReachable, null!);
 
         public static void BeeNodeNotAlive(this ILogger logger, string nodeId, string reason, Exception? exception) =>
             _beeNodeNotAlive(logger, nodeId, reason, exception!);
 
         public static void BeeNodesHeartbeatFailed(this ILogger logger, Exception exception) =>
             _beeNodesHeartbeatFailed(logger, exception);
+
+        public static void BeeNodeStatusUnavailable(this ILogger logger, string nodeId, Exception exception) =>
+            _beeNodeStatusUnavailable(logger, nodeId, exception);
 
         public static void BeeNodesHeartbeatSkipped(this ILogger logger, Exception exception) =>
             _beeNodesHeartbeatSkipped(logger, exception);
@@ -823,6 +856,9 @@ namespace Etherna.Beehive.Services.Extensions
 
         public static void PostageBatchPushesDeferredOnNodeFailure(this ILogger logger, PostageBatchId batchId, string nodeId, SwarmHash hash, Exception exception) =>
             _postageBatchPushesDeferredOnNodeFailure(logger, batchId, nodeId, hash, exception);
+
+        public static void PostageBatchPushesDeferredOnNodeIsolated(this ILogger logger, PostageBatchId batchId, string nodeId) =>
+            _postageBatchPushesDeferredOnNodeIsolated(logger, batchId, nodeId, null!);
 
         public static void PostageBatchPushesDeferredOnNodeNotAlive(this ILogger logger, PostageBatchId batchId, string nodeId) =>
             _postageBatchPushesDeferredOnNodeNotAlive(logger, batchId, nodeId, null!);

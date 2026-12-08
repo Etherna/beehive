@@ -54,8 +54,8 @@ namespace Etherna.Beehive.Areas.Api
             handler = new BeehiveApiHandler(
                 new Mock<IBeehiveDbContext>().Object,
                 beeNodeLiveManagerMock.Object,
+                new Mock<IBeeNodeService>().Object,
                 new Mock<IChunksMigrationService>().Object,
-                NullLogger<BeehiveApiHandler>.Instance,
                 nodePinsImportServiceMock.Object,
                 pinsCheckServiceMock.Object);
         }
