@@ -16,3 +16,8 @@ html {
 body {
   margin-bottom: 60px;
 }
+
+/* A link to an anchor of a page lands on it at once: bootstrap scrolls to it smoothly, from the top of the page. */
+:root {
+  scroll-behavior: auto;
+}

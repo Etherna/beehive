@@ -14,13 +14,12 @@
 
 using Etherna.Beehive.Areas.Api.InputModels;
 using Etherna.Beehive.Domain.Models;
-using Etherna.Beehive.Helpers;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services.Domain;
 using Etherna.Beehive.Services.Utilities;
-using Etherna.MongoDB.Driver;
+using Etherna.Beehive.Services.Utilities.Models;
 using Etherna.Scrinium.Core;
-using Etherna.Scrinium.Core.Repositories;
+using Etherna.SwarmSdk;
 using Etherna.SwarmSdk.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -44,29 +43,20 @@ namespace Etherna.Beehive.Areas.Api
         private const string CheckId = "check-1";
 
         // Fields.
+        private readonly Mock<IBeeNodeLiveManager> beeNodeLiveManagerMock = new();
         private readonly BeehiveApiHandler handler;
-        private readonly List<PinCheck> pinChecks = [];
+        private readonly Mock<INodePinsImportService> nodePinsImportServiceMock = new();
         private readonly Mock<IPinsCheckService> pinsCheckServiceMock = new();
 
         // Constructor.
         public BeehiveApiHandlerTest()
         {
-            // The pin records of the checks in memory: the query of the handler runs as it is over them.
-            var pinChecksMock = new Mock<IRepository<PinCheck, string>>();
-            pinChecksMock.Setup(r => r.QueryElementsAsync(
-                    It.IsAny<Func<IQueryable<PinCheck>, Task<List<PinCheck>>>>(),
-                    null))
-                .Returns((Func<IQueryable<PinCheck>, Task<List<PinCheck>>> query, AggregateOptions? _) =>
-                    query(InMemoryQueryable.Of(pinChecks)));
-            var dbContextMock = new Mock<IBeehiveDbContext>();
-            dbContextMock.Setup(c => c.PinChecks).Returns(pinChecksMock.Object);
-
             handler = new BeehiveApiHandler(
-                dbContextMock.Object,
-                new Mock<IBeeNodeLiveManager>().Object,
+                new Mock<IBeehiveDbContext>().Object,
+                beeNodeLiveManagerMock.Object,
                 new Mock<IChunksMigrationService>().Object,
                 NullLogger<BeehiveApiHandler>.Instance,
-                new Mock<INodePinsImportService>().Object,
+                nodePinsImportServiceMock.Object,
                 pinsCheckServiceMock.Object);
         }
 
@@ -89,6 +79,36 @@ namespace Etherna.Beehive.Areas.Api
             // Assert.
             Assert.Equal(StatusCodes.Status200OK, statusCode);
             Assert.Equal("3", body);
+        }
+
+        [Theory]
+        [InlineData(false, null)]
+        [InlineData(true, NodePinImportOutcome.Failed)]
+        public async Task GetNodePinImportsAnswersTheRecordsOfTheImportOfTheAskedOutcomeAndPage(
+            bool failedOnly,
+            NodePinImportOutcome? expectedOutcome)
+        {
+            // Setup.
+            //the node is not alive: whether a content is on it is not known
+            var import = new NodePinsImport("node-1", false);
+            ReflectionHelper.SetValue(import, i => i.Id, "import-1");
+            var record = new NodePinImport(import, "node-1", Reference(1));
+            ReflectionHelper.SetValue(record, r => r.Id, "record-1");
+            record.SetFailed("1 chunks missing on the node");
+            nodePinsImportServiceMock.Setup(s => s.GetPinImportsAsync("node-1", "import-1", expectedOutcome, 2, 50))
+                .ReturnsAsync([record]);
+            beeNodeLiveManagerMock.Setup(m => m.GetBeeNodeLiveInstanceAsync("node-1"))
+                .ReturnsAsync(new BeeNodeLiveInstance("node-1", new Mock<ISwarmClient>().Object, true, NullLogger.Instance));
+
+            // Action.
+            var result = await handler.GetNodePinImportsAsync("node-1", "import-1", failedOnly, 2, 50);
+            var (statusCode, body) = await ExecuteResultAsync(result);
+
+            // Assert.
+            Assert.Equal(StatusCodes.Status200OK, statusCode);
+            var answeredRecord = Assert.Single(JsonDocument.Parse(body).RootElement.EnumerateArray());
+            Assert.Equal("record-1", answeredRecord.GetProperty("id").GetString());
+            Assert.Equal(JsonValueKind.Null, answeredRecord.GetProperty("isOnNode").ValueKind);
         }
 
         [Fact]
@@ -152,7 +172,9 @@ namespace Etherna.Beehive.Areas.Api
         public async Task GetPinsCheckPinsAnswersARecordInReadingOrder()
         {
             // Setup.
-            var record = AddPinCheck(NewCheck(CheckId), 1, r => r.SetChecked(153, 2, 1));
+            var record = NewPinCheck(NewCheck(CheckId), 1, r => r.SetChecked(153, 2, 1));
+            pinsCheckServiceMock.Setup(s => s.GetPinChecksAsync(CheckId, null, 0, 100, It.IsAny<CancellationToken>()))
+                .ReturnsAsync([record]);
 
             // Action.
             var result = await handler.GetPinsCheckPinsAsync(CheckId, null, 0, 100, CancellationToken.None);
@@ -165,37 +187,25 @@ namespace Etherna.Beehive.Areas.Api
                 body);
         }
 
-        [Theory]
-        [InlineData(null, new[] { 4, 3, 2, 1 })]
-        [InlineData(PinCheckOutcome.Complete, new[] { 1 })]
-        [InlineData(PinCheckOutcome.Failed, new[] { 4 })]
-        [InlineData(PinCheckOutcome.Incomplete, new[] { 2 })]
-        [InlineData(PinCheckOutcome.Invalid, new[] { 3 })]
-        public async Task GetPinsCheckPinsAnswersTheRecordsOfTheAskedOutcomeOnly(PinCheckOutcome? outcome, int[] expectedReferences)
+        [Fact]
+        public async Task GetPinsCheckPinsAnswersTheRecordsOfTheAskedRunOutcomeAndPage()
         {
-            ArgumentNullException.ThrowIfNull(expectedReferences);
-
             // Setup.
-            //a record of each outcome, and one of another check
             var check = NewCheck(CheckId);
-            AddPinCheck(check, 1, r => r.SetChecked(153, 0, 0));
-            AddPinCheck(check, 2, r => r.SetChecked(153, 2, 0));
-            AddPinCheck(check, 3, r => r.SetChecked(153, 2, 1));
-            AddPinCheck(check, 4, r => r.SetFailed("The reference is not pinned"));
-            AddPinCheck(NewCheck("check-2"), 5, r => r.SetChecked(153, 0, 0));
+            pinsCheckServiceMock.Setup(s => s.GetPinChecksAsync(CheckId, PinCheckOutcome.Incomplete, 2, 50, It.IsAny<CancellationToken>()))
+                .ReturnsAsync([
+                    NewPinCheck(check, 2, r => r.SetChecked(153, 2, 0)),
+                    NewPinCheck(check, 1, r => r.SetChecked(153, 1, 0))]);
 
             // Action.
-            var result = await handler.GetPinsCheckPinsAsync(CheckId, outcome, 0, 100, CancellationToken.None);
-            var (_, body) = await ExecuteResultAsync(result);
+            var result = await handler.GetPinsCheckPinsAsync(CheckId, PinCheckOutcome.Incomplete, 2, 50, CancellationToken.None);
+            var (statusCode, body) = await ExecuteResultAsync(result);
 
             // Assert.
-            using var json = JsonDocument.Parse(body);
-            var records = json.RootElement.EnumerateArray().ToArray();
+            Assert.Equal(StatusCodes.Status200OK, statusCode);
             Assert.Equal(
-                expectedReferences.Select(seed => Reference(seed).ToString()),
-                records.Select(r => r.GetProperty("reference").GetString())); //newest first
-            if (outcome.HasValue)
-                Assert.All(records, r => Assert.Equal(outcome.Value.ToString(), r.GetProperty("outcome").GetString()));
+                ["record-2", "record-1"], //as the service answers them
+                JsonDocument.Parse(body).RootElement.EnumerateArray().Select(r => r.GetProperty("id").GetString()));
         }
 
         [Fact]
@@ -289,19 +299,6 @@ namespace Etherna.Beehive.Areas.Api
         }
 
         // Helpers.
-        /// <summary>
-        /// Add the record of a pin to the db, each one a minute after the previous
-        /// </summary>
-        private PinCheck AddPinCheck(PinsCheck check, int seed, Action<PinCheck> setOutcome)
-        {
-            var record = new PinCheck(check, Reference(seed));
-            ReflectionHelper.SetValue(record, r => r.Id, $"record-{seed}");
-            ReflectionHelper.SetValue(record, r => r.CreationDateTime, new DateTime(2026, 11, 23, 10, seed, 0, DateTimeKind.Utc));
-            setOutcome(record);
-            pinChecks.Add(record);
-            return record;
-        }
-
         private static async Task<(int StatusCode, string Body)> ExecuteResultAsync(IResult result)
         {
             var httpContext = new DefaultHttpContext
@@ -322,6 +319,18 @@ namespace Etherna.Beehive.Areas.Api
             ReflectionHelper.SetValue(check, c => c.Id, id);
             ReflectionHelper.SetValue(check, c => c.CreationDateTime, new DateTime(2026, 11, 23, 10, 0, 0, DateTimeKind.Utc));
             return check;
+        }
+
+        /// <summary>
+        /// The record of a pin, each one a minute after the previous
+        /// </summary>
+        private static PinCheck NewPinCheck(PinsCheck check, int seed, Action<PinCheck> setOutcome)
+        {
+            var record = new PinCheck(check, Reference(seed));
+            ReflectionHelper.SetValue(record, r => r.Id, $"record-{seed}");
+            ReflectionHelper.SetValue(record, r => r.CreationDateTime, new DateTime(2026, 11, 23, 10, seed, 0, DateTimeKind.Utc));
+            setOutcome(record);
+            return record;
         }
 
         private static SwarmReference Reference(int seed) => $"cc{seed:x62}";

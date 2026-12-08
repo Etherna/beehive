@@ -47,6 +47,17 @@ namespace Etherna.Beehive.Services.Domain
             CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// The pin records of a check, newest first: every one of them, or the ones of an outcome
+        /// </summary>
+        /// <param name="outcome">The outcome of the records to answer: null for every record</param>
+        Task<IReadOnlyList<PinCheck>> GetPinChecksAsync(
+            string checkId,
+            PinCheckOutcome? outcome,
+            int page,
+            int take,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>
         /// Start a check of the pins, as a background job: of the requested references, or of the pins of the
         /// requested states
         /// </summary>

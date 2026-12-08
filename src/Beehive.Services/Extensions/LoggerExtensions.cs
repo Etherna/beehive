@@ -22,7 +22,7 @@ namespace Etherna.Beehive.Services.Extensions
 {
     /*
      * Always group similar log delegates by type, always use incremental event ids.
-     * Last event id is: 93
+     * Last event id is: 94
      */
     public static class LoggerExtensions
     {
@@ -280,6 +280,12 @@ namespace Etherna.Beehive.Services.Extensions
                 LogLevel.Information,
                 new EventId(85, nameof(PinsCheckStopped)),
                 "Pins check {CheckId} stopped on request after {CheckedPins} of {TotalPins} pins");
+
+        private static readonly Action<ILogger, string, Exception> _pinWithoutReferenceDeleted =
+            LoggerMessage.Define<string>(
+                LogLevel.Information,
+                new EventId(94, nameof(PinWithoutReferenceDeleted)),
+                "Pin {PinId} deleted: it had no reference, the upload that created it never ended");
 
         private static readonly Action<ILogger, PostageBatchId, string, int, BzzValue, bool, EthTxHash, Exception> _postageBatchBought =
             LoggerMessage.Define<PostageBatchId, string, int, BzzValue, bool, EthTxHash>(
@@ -799,6 +805,9 @@ namespace Etherna.Beehive.Services.Extensions
 
         public static void PinsCheckStopped(this ILogger logger, string checkId, long checkedPins, long totalPins) =>
             _pinsCheckStopped(logger, checkId, checkedPins, totalPins, null!);
+
+        public static void PinWithoutReferenceDeleted(this ILogger logger, string pinId) =>
+            _pinWithoutReferenceDeleted(logger, pinId, null!);
 
         public static void PostageBatchBought(this ILogger logger, PostageBatchId batchId, string nodeId, int depth, BzzValue amount, bool immutable, EthTxHash txHash) =>
             _postageBatchBought(logger, batchId, nodeId, depth, amount, immutable, txHash, null!);

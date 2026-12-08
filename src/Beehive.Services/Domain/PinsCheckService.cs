@@ -79,6 +79,33 @@ namespace Etherna.Beehive.Services.Domain
             return checks;
         }
 
+        public async Task<IReadOnlyList<PinCheck>> GetPinChecksAsync(
+            string checkId,
+            PinCheckOutcome? outcome,
+            int page,
+            int take,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(checkId);
+
+            // An outcome is read from what its record stores.
+            return await dbContext.PinChecks.QueryElementsAsync(elements =>
+            {
+                IQueryable<PinCheck> recordsOfOutcome = outcome switch
+                {
+                    PinCheckOutcome.Complete => elements.Where(r => r.FailureReason == null && r.InvalidChunks == 0 && r.MissingChunks == 0),
+                    PinCheckOutcome.Failed => elements.Where(r => r.FailureReason != null),
+                    PinCheckOutcome.Incomplete => elements.Where(r => r.FailureReason == null && r.InvalidChunks == 0 && r.MissingChunks > 0),
+                    PinCheckOutcome.Invalid => elements.Where(r => r.FailureReason == null && r.InvalidChunks > 0),
+                    _ => elements
+                };
+                return recordsOfOutcome
+                    .Where(r => r.ParentCheck.Id == checkId)
+                    .PaginateDescending(r => r.CreationDateTime, page, take)
+                    .ToListAsync(cancellationToken);
+            });
+        }
+
         public async Task<PinsCheck> StartCheckAsync(
             IEnumerable<ChunkPinState>? pinStates = null,
             IEnumerable<SwarmReference>? references = null,

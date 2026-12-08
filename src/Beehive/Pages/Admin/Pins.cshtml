@@ -1,0 +1,996 @@
+@page "/admin/pins"
+@using Etherna.Beehive.Domain.Models
+@using Etherna.SwarmSdk.Models
+@model Etherna.Beehive.Pages.Admin.PinsModel
+@{
+    ViewData["Title"] = "Pins";
+
+    static string CheckStateBadge(PinsCheckState state) => state switch
+    {
+        PinsCheckState.Completed => "bg-success",
+        PinsCheckState.Failed => "bg-danger",
+        PinsCheckState.Stopped => "bg-secondary",
+        _ => "bg-primary"
+    };
+
+    static string FilterName(PinsFilter filter) => filter switch
+    {
+        PinsFilter.All => "Every pin of a content",
+        PinsFilter.WithoutReference => "Without a reference",
+        _ => filter.ToString()
+    };
+
+    static string ImportOutcomeBadge(NodePinImportOutcome outcome) => outcome switch
+    {
+        NodePinImportOutcome.Imported => "bg-success",
+        NodePinImportOutcome.AlreadyPinned => "bg-secondary",
+        _ => "bg-danger"
+    };
+
+    // The member of an import, as the api answers it, that counts the records of an outcome.
+    static string ImportOutcomeCounter(NodePinImportOutcome outcome) => outcome switch
+    {
+        NodePinImportOutcome.AlreadyPinned => "skippedPins",
+        NodePinImportOutcome.Failed => "failedPins",
+        _ => "importedPins"
+    };
+
+    static string ImportOutcomeName(NodePinImportOutcome outcome) => outcome switch
+    {
+        NodePinImportOutcome.AlreadyPinned => "Already pinned",
+        _ => outcome.ToString()
+    };
+
+    static string ImportStateBadge(NodePinsImportState state) => state switch
+    {
+        NodePinsImportState.Completed => "bg-success",
+        NodePinsImportState.Failed => "bg-danger",
+        NodePinsImportState.Pending => "bg-secondary",
+        _ => "bg-primary"
+    };
+
+    static string OutcomeBadge(PinCheckOutcome outcome) => outcome switch
+    {
+        PinCheckOutcome.Complete => "bg-success",
+        PinCheckOutcome.Failed => "bg-warning text-dark",
+        _ => "bg-danger"
+    };
+
+    // The member of a run, as the api answers it, that counts the records of an outcome.
+    static string OutcomeCounter(PinCheckOutcome outcome) => outcome switch
+    {
+        PinCheckOutcome.Complete => "completePins",
+        PinCheckOutcome.Failed => "failedPins",
+        PinCheckOutcome.Incomplete => "incompletePins",
+        _ => "invalidPins"
+    };
+
+    static string StateBadge(ChunkPinState state) => state switch
+    {
+        ChunkPinState.Succeeded => "bg-success",
+        ChunkPinState.Incomplete => "bg-danger",
+        _ => "bg-secondary"
+    };
+
+    // The list as it is shown, for the forms acting on it: the page comes back to it.
+    void ListState()
+    {
+        <input type="hidden" name="CheckId" value="@Model.CheckId" />
+        <input type="hidden" name="Filter" value="@Model.Filter" />
+        <input type="hidden" name="ImportId" value="@Model.ImportId" />
+        <input type="hidden" name="ImportOutcome" value="@Model.ImportOutcome" />
+        <input type="hidden" name="NodeId" value="@Model.NodeId" />
+        <input type="hidden" name="NotImportedOnly" value="@Model.NotImportedOnly" />
+        <input type="hidden" name="Outcome" value="@Model.Outcome" />
+        <input type="hidden" name="PageIndex" value="@Model.PageIndex" />
+        <input type="hidden" name="Reference" value="@Model.Reference" />
+    }
+
+    // The import of a content from a node: chosen among the alive ones, the listed node first chosen.
+    async Task ImportContent(SwarmReference reference)
+    {
+        if (Model.AliveNodeIds.Count == 0)
+            return;
+
+        var listedNodeId = Model.Import?.NodeId ?? Model.NodeId;
+        <form method="post" asp-page-handler="StartImport" class="input-group input-group-sm w-auto">
+            @{ ListState(); }
+            <input type="hidden" name="references" value="@reference" />
+            <select class="form-select form-select-sm" name="fromNodeId" aria-label="Node to import from">
+                @foreach (var nodeId in Model.AliveNodeIds)
+                {
+                    <option value="@nodeId" selected="@(nodeId == listedNodeId)">@nodeId</option>
+                }
+            </select>
+            <button class="btn btn-outline-primary btn-sm" type="submit">Import from the node</button>
+        </form>
+    }
+
+    // The actions on the pin of a content: the same in the list of the pins and beside the contents of a run, of an
+    // import or of a node.
+    async Task PinActions(ChunkPin pin)
+    {
+        var reference = pin.Reference!.Value;
+        <form method="post" asp-page-handler="StartCheck">
+            @{ ListState(); }
+            <input type="hidden" name="references" value="@reference" />
+            <button class="btn btn-outline-primary btn-sm" type="submit">Check</button>
+        </form>
+        if (pin.State != ChunkPinState.Succeeded)
+        {
+            <form method="post" asp-page-handler="PinAgain">
+                @{ ListState(); }
+                <input type="hidden" name="pinId" value="@pin.Id" />
+                <button class="btn btn-outline-primary btn-sm" type="submit">Pin again</button>
+            </form>
+            await ImportContent(reference);
+        }
+        <form method="post" asp-page-handler="Delete"
+              onsubmit="return confirm('Delete the pin of @reference?');">
+            @{ ListState(); }
+            <input type="hidden" name="pinId" value="@pin.Id" />
+            <button class="btn btn-outline-danger btn-sm" type="submit">Delete</button>
+        </form>
+    }
+
+    void PinState(ChunkPin pin)
+    {
+        <span class="badge @StateBadge(pin.State)">@pin.State</span>
+        if (pin.State == ChunkPinState.Incomplete)
+        {
+            <span class="text-danger">@pin.MissingChunks.Count() missing</span>
+        }
+    }
+}
+
+<h1>Pins</h1>
+<p class="text-muted">
+    The pins beehive keeps, newest first, the check that beehive holds their contents, and the import of the contents
+    pinned on the bee nodes.
+</p>
+
+@if (Model.Message is not null)
+{
+    <div class="alert alert-info text-break">@Model.Message</div>
+}
+
+<div class="card mb-4">
+    <div class="card-header">Check of the pins</div>
+    <div class="card-body">
+        <p class="text-muted small">
+            A run checks that beehive holds every chunk of the pinned contents, on the chunks it keeps and never on
+            the nodes, and brings each pin to what it finds. One check of many pins runs at a time.
+        </p>
+        <form method="post" asp-page-handler="StartCheck" class="mb-3">
+            @{ ListState(); }
+            <div class="row g-2 align-items-center">
+                <div class="col-auto">
+                    <button class="btn btn-outline-primary btn-sm" type="submit">Start a check</button>
+                </div>
+                <div class="col-auto">of the pins in state</div>
+                @foreach (var state in Enum.GetValues<ChunkPinState>())
+                {
+                    <div class="col-auto form-check">
+                        <input class="form-check-input" type="checkbox" name="pinStates" value="@state" id="check-state-@state" />
+                        <label class="form-check-label" for="check-state-@state">@state</label>
+                    </div>
+                }
+                <div class="col-auto text-muted">none for every pin</div>
+            </div>
+            <details class="mt-2">
+                <summary class="small text-muted">Only some contents</summary>
+                <textarea class="form-control form-control-sm font-monospace mt-1" name="references" rows="3"
+                          placeholder="swarm references, one per line: empty for the pins chosen by their state"></textarea>
+            </details>
+        </form>
+
+        @if (Model.Checks.Count == 0)
+        {
+            <p class="text-muted mb-0">No check was ever started.</p>
+        }
+        else
+        {
+            <table class="table table-sm small align-middle">
+                <thead>
+                    <tr>
+                        <th>State</th>
+                        <th>Checks</th>
+                        <th>Pins</th>
+                        <th>Started</th>
+                        <th>Ended</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var check in Model.Checks)
+                    {
+                        <tr class="@(check.Id == Model.Check?.Id ? "table-active" : null)" data-run="@check.Id">
+                            <td><span class="badge @CheckStateBadge(check.State)" data-live="state">@check.State</span></td>
+                            <td class="text-break" style="max-width: 16rem">@PinsModel.DescribeCheckedPins(check)</td>
+                            <td>
+                                <span data-live="checkedPins">@check.CheckedPins</span> checked of
+                                <span data-live="totalPins">@(check.TotalPins?.ToString() ?? "-")</span>:
+                                <span data-live="completePins">@check.CompletePins</span> complete,
+                                <span data-live="incompletePins">@check.IncompletePins</span> incomplete,
+                                <span data-live="invalidPins">@check.InvalidPins</span> invalid,
+                                <span data-live="failedPins">@check.FailedPins</span> failed
+                                @if (!check.IsCompleted)
+                                {
+                                    // The run that is not ended, one at most: the script of the page follows it,
+                                    // asking the api for it.
+                                    <div data-live-run="@Url.Content($"~/pins/check/runs/{check.Id}")" data-live-progress="checkedPins">
+                                        <div class="progress my-1" style="height: .4rem">
+                                            <div class="progress-bar" data-live-bar
+                                                 style="width: @(check.TotalPins > 0 ? 100 * check.CheckedPins / check.TotalPins : 0)%"></div>
+                                        </div>
+                                        <div class="text-muted">
+                                            on <span class="font-monospace text-break" data-live="runningReference">@(check.RunningReference?.ToString() ?? "-")</span>
+                                        </div>
+                                        <div class="text-muted" data-live-times></div>
+                                    </div>
+                                }
+                                @if (check.FailureReason is not null)
+                                {
+                                    <div class="text-danger">@check.FailureReason</div>
+                                }
+                            </td>
+                            <td>@(check.StartedDateTime?.ToString("u") ?? "-")</td>
+                            <td>@(check.CompletedDateTime?.ToString("u") ?? "-")</td>
+                            <td>
+                                <div class="d-flex flex-wrap gap-1 align-items-center">
+                                    <a class="btn btn-outline-secondary btn-sm" asp-page="/Admin/Pins" asp-route-CheckId="@check.Id" asp-fragment="list">Records</a>
+                                    @if (!check.IsCompleted)
+                                    {
+                                        @if (check.StopRequestedDateTime.HasValue)
+                                        {
+                                            <span class="text-muted">stop asked @check.StopRequestedDateTime.Value.ToString("u")</span>
+                                        }
+                                        else
+                                        {
+                                            <form method="post" asp-page-handler="StopCheck">
+                                                @{ ListState(); }
+                                                <input type="hidden" name="checkToStopId" value="@check.Id" />
+                                                <button class="btn btn-outline-danger btn-sm" type="submit">Stop</button>
+                                            </form>
+                                        }
+                                    }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            @if (Model.Checks.Count == PinsModel.MaxListedChecks)
+            {
+                <p class="text-muted small">The newest @PinsModel.MaxListedChecks runs are shown; the api lists them all.</p>
+            }
+
+            <div class="d-flex flex-wrap gap-2">
+                <form method="post" asp-page-handler="CleanupChecks">
+                    @{ ListState(); }
+                    <input type="hidden" name="failed" value="false" />
+                    <button class="btn btn-outline-secondary btn-sm" type="submit">Delete the completed and the stopped runs</button>
+                </form>
+                <form method="post" asp-page-handler="CleanupChecks">
+                    @{ ListState(); }
+                    <button class="btn btn-outline-danger btn-sm" type="submit">Delete every ended run, the failed ones too</button>
+                </form>
+            </div>
+        }
+    </div>
+</div>
+
+<div class="card mb-4">
+    <div class="card-header">Imports from the bee nodes</div>
+    <div class="card-body">
+        <p class="text-muted small">
+            An import pins in beehive the contents pinned on a bee node, reading their chunks from the node itself, and
+            skips the ones beehive holds in full already. With unpin, the node unpins a content once beehive holds it in
+            full, never before. One import at a time per node.
+        </p>
+        @if (Model.Nodes.Count == 0)
+        {
+            <p class="text-muted">No bee node is registered.</p>
+        }
+        else
+        {
+            <form method="post" asp-page-handler="StartImport" class="mb-3">
+                @{ ListState(); }
+                <div class="row g-2 align-items-center">
+                    <div class="col-auto">
+                        <button class="btn btn-outline-primary btn-sm" type="submit">Start an import</button>
+                    </div>
+                    <div class="col-auto">from node</div>
+                    <div class="col-auto">
+                        <select class="form-select form-select-sm" name="fromNodeId" aria-label="Node to import from">
+                            @foreach (var node in Model.Nodes)
+                            {
+                                <option value="@node.Id">@node.Id@(node.Status.IsAlive ? "" : " (not alive)")</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-auto form-check">
+                        <input class="form-check-input" type="checkbox" name="unpin" value="true" id="import-unpin" />
+                        <label class="form-check-label" for="import-unpin">unpin on the node once imported</label>
+                    </div>
+                </div>
+                <details class="mt-2">
+                    <summary class="small text-muted">Only some contents</summary>
+                    <textarea class="form-control form-control-sm font-monospace mt-1" name="references" rows="3"
+                              placeholder="swarm references, one per line: empty for every pin of the node"></textarea>
+                </details>
+            </form>
+
+            <table class="table table-sm small align-middle">
+                <thead>
+                    <tr>
+                        <th>Node</th>
+                        <th>State</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var node in Model.Nodes)
+                    {
+                        <tr class="@(node.Id == Model.NodeId ? "table-active" : null)">
+                            <td>
+                                <span class="font-monospace">@node.Id</span>
+                                <span class="text-muted text-break">@node.Client.NodeUrl</span>
+                            </td>
+                            <td>
+                                @if (node.Status.IsAlive)
+                                {
+                                    <span class="badge bg-success">alive</span>
+                                }
+                                else
+                                {
+                                    <span class="badge bg-danger">not alive</span>
+                                    <span class="text-muted">@node.Status.NotAliveReason</span>
+                                }
+                            </td>
+                            <td>
+                                <a class="btn btn-outline-secondary btn-sm" asp-page="/Admin/Pins" asp-route-NodeId="@node.Id" asp-fragment="list">Pins on the node</a>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+
+        @if (Model.Imports.Count == 0)
+        {
+            <p class="text-muted mb-0">No import was ever started.</p>
+        }
+        else
+        {
+            <table class="table table-sm small align-middle mb-0">
+                <thead>
+                    <tr>
+                        <th>State</th>
+                        <th>Node</th>
+                        <th>Imports</th>
+                        <th>Pins</th>
+                        <th>Started</th>
+                        <th>Ended</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var import in Model.Imports)
+                    {
+                        <tr class="@(import.Id == Model.Import?.Id ? "table-active" : null)" data-run="@import.Id">
+                            <td><span class="badge @ImportStateBadge(import.State)" data-live="state">@import.State</span></td>
+                            <td class="font-monospace">@import.NodeId</td>
+                            <td class="text-break" style="max-width: 16rem">
+                                @PinsModel.DescribeImportedPins(import)
+                                @if (import.UnpinImported)
+                                {
+                                    <div class="text-muted">unpinning them on the node</div>
+                                }
+                            </td>
+                            <td>
+                                <span data-live="done">@PinsModel.CountRecords(import, null)</span> done of
+                                <span data-live="totalPins">@(import.TotalPins?.ToString() ?? "-")</span>:
+                                <span data-live="importedPins">@import.ImportedPins</span> imported,
+                                <span data-live="skippedPins">@import.SkippedPins</span> already pinned,
+                                <span data-live="failedPins">@import.FailedPins</span> failed
+                                @if (import.UnpinImported)
+                                {
+                                    <text>, <span data-live="unpinnedPins">@import.UnpinnedPins</span> unpinned on the node</text>
+                                }
+                                @if (!import.IsCompleted)
+                                {
+                                    // An import that is not ended, one at most per node: the script of the page
+                                    // follows it, asking the api for the newest imports of its node.
+                                    var done = PinsModel.CountRecords(import, null);
+                                    <div data-live-run="@Url.Content($"~/nodes/{Uri.EscapeDataString(import.NodeId)}/pins/imports?take=1")"
+                                         data-live-progress="importedPins skippedPins failedPins">
+                                        <div class="progress my-1" style="height: .4rem">
+                                            <div class="progress-bar" data-live-bar
+                                                 style="width: @(import.TotalPins > 0 ? 100 * done / import.TotalPins : 0)%"></div>
+                                        </div>
+                                        <div class="text-muted" data-live-times></div>
+                                    </div>
+                                }
+                                @if (import.FailureReason is not null)
+                                {
+                                    <div class="text-danger">@import.FailureReason</div>
+                                }
+                            </td>
+                            <td>@(import.StartedDateTime?.ToString("u") ?? "-")</td>
+                            <td>@(import.CompletedDateTime?.ToString("u") ?? "-")</td>
+                            <td>
+                                <a class="btn btn-outline-secondary btn-sm" asp-page="/Admin/Pins" asp-route-ImportId="@import.Id" asp-fragment="list">Records</a>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            @if (Model.Imports.Count == PinsModel.MaxListedImports)
+            {
+                <p class="text-muted small">The newest @PinsModel.MaxListedImports imports are shown; the api lists them all.</p>
+            }
+
+            // The imports are deleted by node: the one listed first chosen.
+            var listedNodeId = Model.Import?.NodeId ?? Model.NodeId;
+            <form method="post" asp-page-handler="CleanupImports" class="row g-2 align-items-center">
+                @{ ListState(); }
+                <div class="col-auto">
+                    <button class="btn btn-outline-secondary btn-sm" type="submit" name="failed" value="false">Delete the completed imports</button>
+                </div>
+                <div class="col-auto">
+                    <button class="btn btn-outline-danger btn-sm" type="submit">Delete every finished import, the failed ones too</button>
+                </div>
+                <div class="col-auto">of node</div>
+                <div class="col-auto">
+                    <select class="form-select form-select-sm" name="cleanupNodeId" aria-label="Node whose imports to delete">
+                        @foreach (var node in Model.Nodes)
+                        {
+                            <option value="@node.Id" selected="@(node.Id == listedNodeId)">@node.Id</option>
+                        }
+                    </select>
+                </div>
+            </form>
+        }
+    </div>
+</div>
+
+@* The list: the pins, or what is shown in their place. Its links land on it, below the runs and the imports. *@
+<div id="list">
+@if (Model.ListError is not null)
+{
+    <div class="alert alert-danger text-break">@Model.ListError</div>
+}
+
+@if (Model.Check is not null)
+{
+    var check = Model.Check;
+    <div data-run="@check.Id">
+        <h5>Records of the run on @PinsModel.DescribeCheckedPins(check)</h5>
+        <p class="text-muted">
+            One record per content the run checked, newest first, with its pins as they are now.
+            <a asp-page="/Admin/Pins" asp-fragment="list">Back to the pins</a>.
+        </p>
+
+        <ul class="nav nav-pills small mb-3">
+            <li class="nav-item">
+                <a class="nav-link py-1 @(Model.Outcome is null ? "active" : "")"
+                   asp-page="/Admin/Pins" asp-route-CheckId="@check.Id" asp-fragment="list">
+                    Every record (<span data-live="checkedPins">@check.CheckedPins</span>)
+                </a>
+            </li>
+            @foreach (var outcome in new[] { PinCheckOutcome.Complete, PinCheckOutcome.Incomplete, PinCheckOutcome.Invalid, PinCheckOutcome.Failed })
+            {
+                <li class="nav-item">
+                    <a class="nav-link py-1 @(outcome == Model.Outcome ? "active" : "")"
+                       asp-page="/Admin/Pins" asp-route-CheckId="@check.Id" asp-route-Outcome="@outcome" asp-fragment="list">
+                        @outcome (<span data-live="@OutcomeCounter(outcome)">@PinsModel.CountRecords(check, outcome)</span>)
+                    </a>
+                </li>
+            }
+        </ul>
+
+        @if (Model.CheckRecords.Count == 0 && check.IsCompleted)
+        {
+            <p class="text-muted">No records@(Model.PageIndex > 0 ? " on this page" : "").</p>
+        }
+        else
+        {
+            <table class="table table-sm small align-middle">
+                <thead>
+                    <tr>
+                        <th>Reference</th>
+                        <th>Outcome</th>
+                        <th>Chunks</th>
+                        <th>Missing</th>
+                        <th>Invalid</th>
+                        <th>Checked</th>
+                        <th>Pins now</th>
+                    </tr>
+                </thead>
+                <tbody data-records-page="@Math.Max(Model.PageIndex, 0)" data-page-size="@PinsModel.PageSize">
+                    @foreach (var record in Model.CheckRecords)
+                    {
+                        var pins = Model.Pins.Where(p => p.Reference == record.Reference).ToList();
+                        <tr data-record="@record.Id">
+                            <td class="font-monospace text-break" style="max-width: 22rem">
+                                @record.Reference
+                                <button class="btn btn-link btn-sm p-0 align-baseline" type="button" data-copy="@record.Reference">copy</button>
+                            </td>
+                            <td>
+                                <span class="badge @OutcomeBadge(record.Outcome)">@record.Outcome</span>
+                                @if (record.FailureReason is not null)
+                                {
+                                    <div class="text-danger">@record.FailureReason</div>
+                                }
+                            </td>
+                            <td>@record.TotalChunks</td>
+                            <td>@record.MissingChunks</td>
+                            <td>@record.InvalidChunks</td>
+                            <td>@record.CreationDateTime.ToString("u")</td>
+                            <td>
+                                @if (pins.Count == 0)
+                                {
+                                    <form method="post" asp-page-handler="Pin" class="d-flex gap-1 align-items-center">
+                                        @{ ListState(); }
+                                        <span class="text-muted">not pinned</span>
+                                        <input type="hidden" name="newReference" value="@record.Reference" />
+                                        <button class="btn btn-outline-primary btn-sm" type="submit">Pin</button>
+                                    </form>
+                                }
+                                @foreach (var pin in pins)
+                                {
+                                    <div class="d-flex flex-wrap gap-1 align-items-center mb-1">
+                                        @{
+                                            PinState(pin);
+                                            await PinActions(pin);
+                                        }
+                                    </div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+}
+else if (Model.Import is not null)
+{
+    var import = Model.Import;
+    <div data-run="@import.Id">
+        <h5>Records of the import of @PinsModel.DescribeImportedPins(import) from node @import.NodeId</h5>
+        <p class="text-muted">
+            One record per content the import took, newest first, with its pins as they are now.
+            <a asp-page="/Admin/Pins" asp-fragment="list">Back to the pins</a>.
+        </p>
+
+        <ul class="nav nav-pills small mb-3">
+            <li class="nav-item">
+                <a class="nav-link py-1 @(Model.ImportOutcome is null ? "active" : "")"
+                   asp-page="/Admin/Pins" asp-route-ImportId="@import.Id" asp-fragment="list">
+                    Every record (<span data-live="done">@PinsModel.CountRecords(import, null)</span>)
+                </a>
+            </li>
+            @foreach (var outcome in new[] { NodePinImportOutcome.Imported, NodePinImportOutcome.AlreadyPinned, NodePinImportOutcome.Failed })
+            {
+                <li class="nav-item">
+                    <a class="nav-link py-1 @(outcome == Model.ImportOutcome ? "active" : "")"
+                       asp-page="/Admin/Pins" asp-route-ImportId="@import.Id" asp-route-ImportOutcome="@outcome" asp-fragment="list">
+                        @ImportOutcomeName(outcome) (<span data-live="@ImportOutcomeCounter(outcome)">@PinsModel.CountRecords(import, outcome)</span>)
+                    </a>
+                </li>
+            }
+        </ul>
+
+        @if (Model.ImportRecords.Count == 0 && import.IsCompleted)
+        {
+            <p class="text-muted">No records@(Model.PageIndex > 0 ? " on this page" : "").</p>
+        }
+        else
+        {
+            <table class="table table-sm small align-middle">
+                <thead>
+                    <tr>
+                        <th>Reference</th>
+                        <th>Outcome</th>
+                        <th>Chunks</th>
+                        <th>Missing</th>
+                        <th>Invalid</th>
+                        <th>Unpinned on the node</th>
+                        <th>When</th>
+                        <th>Pins now</th>
+                    </tr>
+                </thead>
+                <tbody data-records-page="@Math.Max(Model.PageIndex, 0)" data-page-size="@PinsModel.PageSize">
+                    @foreach (var record in Model.ImportRecords)
+                    {
+                        var pins = Model.Pins.Where(p => p.Reference == record.Reference).ToList();
+                        <tr data-record="@record.Id">
+                            <td class="font-monospace text-break" style="max-width: 22rem">
+                                @record.Reference
+                                <button class="btn btn-link btn-sm p-0 align-baseline" type="button" data-copy="@record.Reference">copy</button>
+                            </td>
+                            <td>
+                                <span class="badge @ImportOutcomeBadge(record.Outcome)">@ImportOutcomeName(record.Outcome)</span>
+                                @if (record.FailureReason is not null)
+                                {
+                                    <div class="text-danger">@record.FailureReason</div>
+                                }
+                            </td>
+                            <td>@record.PinnedChunks</td>
+                            <td>@record.MissingChunks.Count()</td>
+                            <td>@record.InvalidChunks.Count()</td>
+                            <td>
+                                @if (!import.UnpinImported)
+                                {
+                                    <span class="text-muted">not asked</span>
+                                }
+                                else if (record.UnpinnedByImport)
+                                {
+                                    <span>yes</span>
+                                }
+                                else if (record.UnpinFailureReason is not null)
+                                {
+                                    <span class="text-danger">failed: @record.UnpinFailureReason</span>
+                                }
+                                else
+                                {
+                                    <span>no</span>
+                                }
+                            </td>
+                            <td>@record.CreationDateTime.ToString("u")</td>
+                            <td>
+                                @if (pins.Count == 0)
+                                {
+                                    <div class="d-flex flex-wrap gap-1 align-items-center">
+                                        <span class="text-muted">not pinned</span>
+                                        @{ await ImportContent(record.Reference); }
+                                    </div>
+                                }
+                                @foreach (var pin in pins)
+                                {
+                                    <div class="d-flex flex-wrap gap-1 align-items-center mb-1">
+                                        @{
+                                            PinState(pin);
+                                            await PinActions(pin);
+                                        }
+                                    </div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+}
+else if (Model.NodeSnapshot is not null)
+{
+    var snapshot = Model.NodeSnapshot;
+    <div>
+        <h5>Pins on node @Model.NodeId</h5>
+        <p class="text-muted">
+            The contents the node pins, in the order it answers, with their pins in beehive as they are now: beehive
+            doesn't hold @snapshot.NotImported.Count of the @snapshot.PinnedOnNode.Count in full.
+            <a asp-page="/Admin/Pins" asp-fragment="list">Back to the pins</a>.
+        </p>
+
+        <ul class="nav nav-pills small mb-3">
+            <li class="nav-item">
+                <a class="nav-link py-1 @(Model.NotImportedOnly ? "" : "active")"
+                   asp-page="/Admin/Pins" asp-route-NodeId="@Model.NodeId" asp-fragment="list">
+                    Every content (@snapshot.PinnedOnNode.Count)
+                </a>
+            </li>
+            <li class="nav-item">
+                <a class="nav-link py-1 @(Model.NotImportedOnly ? "active" : "")"
+                   asp-page="/Admin/Pins" asp-route-NodeId="@Model.NodeId" asp-route-NotImportedOnly="true" asp-fragment="list">
+                    Not held in full by beehive (@snapshot.NotImported.Count)
+                </a>
+            </li>
+        </ul>
+
+        @if (snapshot.NotImported.Count > 0)
+        {
+            <form method="post" asp-page-handler="StartImport" class="mb-3">
+                @{ ListState(); }
+                <input type="hidden" name="fromNodeId" value="@Model.NodeId" />
+                <button class="btn btn-outline-primary btn-sm" type="submit">Import every pin of the node</button>
+                <span class="text-muted small">the ones beehive holds in full are skipped</span>
+            </form>
+        }
+
+        @if (Model.NodeContents.Count == 0)
+        {
+            <p class="text-muted">No contents@(Model.PageIndex > 0 ? " on this page" : "").</p>
+        }
+        else
+        {
+            <table class="table table-sm small align-middle">
+                <thead>
+                    <tr>
+                        <th>Reference</th>
+                        <th>Pins in beehive now</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var reference in Model.NodeContents)
+                    {
+                        var pins = Model.Pins.Where(p => p.Reference == reference).ToList();
+                        <tr>
+                            <td class="font-monospace text-break" style="max-width: 22rem">
+                                @reference
+                                <button class="btn btn-link btn-sm p-0 align-baseline" type="button" data-copy="@reference">copy</button>
+                            </td>
+                            <td>
+                                @if (pins.Count == 0)
+                                {
+                                    <div class="d-flex flex-wrap gap-1 align-items-center">
+                                        <span class="text-muted">not pinned</span>
+                                        @{ await ImportContent(reference); }
+                                    </div>
+                                }
+                                @foreach (var pin in pins)
+                                {
+                                    <div class="d-flex flex-wrap gap-1 align-items-center mb-1">
+                                        @{
+                                            PinState(pin);
+                                            await PinActions(pin);
+                                        }
+                                    </div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+}
+else if (string.IsNullOrWhiteSpace(Model.CheckId) && string.IsNullOrWhiteSpace(Model.ImportId) && string.IsNullOrWhiteSpace(Model.NodeId))
+{
+    <div class="row g-3 mb-3">
+        <div class="col-lg-6">
+            <form method="get" action="#list" class="input-group input-group-sm">
+                <input class="form-control font-monospace" type="text" name="Reference" value="@Model.Reference"
+                       placeholder="swarm reference to search" />
+                <button class="btn btn-outline-primary" type="submit">Search</button>
+                @if (!string.IsNullOrWhiteSpace(Model.Reference))
+                {
+                    <a class="btn btn-outline-secondary" asp-page="/Admin/Pins" asp-fragment="list">Clear</a>
+                }
+            </form>
+        </div>
+        <div class="col-lg-6">
+            <form method="post" asp-page-handler="Pin" class="input-group input-group-sm">
+                @{ ListState(); }
+                <input class="form-control font-monospace" type="text" name="newReference"
+                       placeholder="swarm reference to pin" required />
+                <button class="btn btn-outline-primary" type="submit">Pin</button>
+            </form>
+        </div>
+    </div>
+
+    @if (string.IsNullOrWhiteSpace(Model.Reference))
+    {
+        <ul class="nav nav-pills small mb-3">
+            @foreach (var filter in Enum.GetValues<PinsFilter>())
+            {
+                <li class="nav-item">
+                    <a class="nav-link py-1 @(filter == Model.Filter ? "active" : "")"
+                       asp-page="/Admin/Pins" asp-route-Filter="@filter" asp-fragment="list">@FilterName(filter)</a>
+                </li>
+            }
+        </ul>
+    }
+
+    @if (Model.Pins.Count == 0)
+    {
+        <p class="text-muted">No pins@(Model.PageIndex > 0 ? " on this page" : "").</p>
+    }
+    else
+    {
+        <table class="table table-sm small align-middle">
+            <thead>
+                <tr>
+                    <th>Reference</th>
+                    <th>State</th>
+                    <th>Chunks</th>
+                    <th>Created</th>
+                    <th>Imported from</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var pin in Model.Pins)
+                {
+                    <tr>
+                        @if (pin.Reference.HasValue)
+                        {
+                            var reference = pin.Reference.Value;
+                            <td class="font-monospace text-break" style="max-width: 22rem">
+                                @reference
+                                <button class="btn btn-link btn-sm p-0 align-baseline" type="button" data-copy="@reference">copy</button>
+                            </td>
+                            <td>@{ PinState(pin); }</td>
+                            <td>@pin.TotPinnedChunks</td>
+                            <td>@pin.CreationDateTime.ToString("u")</td>
+                            <td>
+                                @if (Model.ImportsByReference.TryGetValue(reference, out var import))
+                                {
+                                    <a asp-page="/Admin/Pins" asp-route-ImportId="@import.Import.Id" asp-fragment="list">node @import.NodeId, @import.CreationDateTime.ToString("u")</a>
+                                }
+                            </td>
+                            <td>
+                                <div class="d-flex flex-wrap gap-1">
+                                    @{ await PinActions(pin); }
+                                </div>
+                            </td>
+                        }
+                        else
+                        {
+                            <td class="text-muted">none, pin <span class="font-monospace">@pin.Id</span></td>
+                            <td>
+                                <span class="badge @(pin.IsExpired ? "bg-warning text-dark" : "bg-secondary")">
+                                    @(pin.IsExpired ? "upload never ended" : "upload in progress")
+                                </span>
+                            </td>
+                            <td>@pin.TotPinnedChunks</td>
+                            <td>@pin.CreationDateTime.ToString("u")</td>
+                            <td></td>
+                            <td>
+                                @if (pin.IsExpired)
+                                {
+                                    <form method="post" asp-page-handler="Delete"
+                                          onsubmit="return confirm('Delete pin @pin.Id, left by an upload that never ended?');">
+                                        @{ ListState(); }
+                                        <input type="hidden" name="pinId" value="@pin.Id" />
+                                        <button class="btn btn-outline-danger btn-sm" type="submit">Delete</button>
+                                    </form>
+                                }
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@if (Model.PageIndex > 0 || Model.HasNextPage)
+{
+    <nav class="d-flex gap-2 align-items-center small">
+        @if (Model.PageIndex > 0)
+        {
+            <a class="btn btn-outline-secondary btn-sm" asp-page="/Admin/Pins"
+               asp-route-CheckId="@Model.CheckId" asp-route-Filter="@Model.Filter" asp-route-ImportId="@Model.ImportId"
+               asp-route-ImportOutcome="@Model.ImportOutcome" asp-route-NodeId="@Model.NodeId"
+               asp-route-NotImportedOnly="@Model.NotImportedOnly" asp-route-Outcome="@Model.Outcome"
+               asp-route-PageIndex="@(Model.PageIndex - 1)" asp-route-Reference="@Model.Reference" asp-fragment="list">Newer</a>
+        }
+        <span class="text-muted">page @(Model.PageIndex + 1)</span>
+        @if (Model.HasNextPage)
+        {
+            <a class="btn btn-outline-secondary btn-sm" asp-page="/Admin/Pins"
+               asp-route-CheckId="@Model.CheckId" asp-route-Filter="@Model.Filter" asp-route-ImportId="@Model.ImportId"
+               asp-route-ImportOutcome="@Model.ImportOutcome" asp-route-NodeId="@Model.NodeId"
+               asp-route-NotImportedOnly="@Model.NotImportedOnly" asp-route-Outcome="@Model.Outcome"
+               asp-route-PageIndex="@(Model.PageIndex + 1)" asp-route-Reference="@Model.Reference" asp-fragment="list">Older</a>
+        }
+    </nav>
+}
+</div>
+
+@section Scripts {
+    <script>
+        // Copy a reference: the clipboard api is there on https and on localhost only, a selection elsewhere. The
+        // click is listened on the whole page: the records a run adds while it is followed have their button too.
+        document.addEventListener("click", async event => {
+            const button = event.target.closest("[data-copy]");
+            if (!button)
+                return;
+
+            const reference = button.dataset.copy;
+            if (navigator.clipboard) {
+                await navigator.clipboard.writeText(reference);
+            } else {
+                const field = document.createElement("textarea");
+                field.value = reference;
+                document.body.appendChild(field);
+                field.select();
+                document.execCommand("copy");
+                field.remove();
+            }
+            button.textContent = "copied";
+            setTimeout(() => button.textContent = "copy", 1500);
+        });
+
+        // Follow the runs that are not ended, the one of the pins check and the imports of the nodes, asking the api
+        // for each one every couple of seconds: its counters, the content it is on and its times and, on the first
+        // page of its records, the ones it adds.
+        const duration = seconds => {
+            const minutes = Math.floor(seconds / 60);
+            const hours = Math.floor(minutes / 60);
+            return hours > 0 ? `${hours}h ${minutes % 60}m` :
+                minutes > 0 ? `${minutes}m ${Math.floor(seconds % 60)}s` :
+                `${Math.floor(seconds)}s`;
+        };
+
+        document.querySelectorAll("[data-live-run]").forEach(live => {
+            // What the page shows of the run: its row and, when they are listed, its records.
+            const id = live.closest("[data-run]").dataset.run;
+            const shown = `[data-run="${id}"]`;
+            const records = document.querySelector(`${shown} [data-records-page="0"]`);
+            const times = live.querySelector("[data-live-times]");
+
+            // The pins the run is done with: the sum of the members of its answer that count them.
+            const progressMembers = live.dataset.liveProgress.split(" ");
+            let done = progressMembers.reduce((sum, member) =>
+                sum + Number(document.querySelector(`${shown} [data-live="${member}"]`).textContent), 0);
+
+            const follow = async () => {
+                let isEnded = false;
+                try {
+                    const response = await fetch(live.dataset.liveRun, { cache: "no-store" });
+                    if (!response.ok)
+                        return;
+                    const answer = await response.json();
+                    const now = Date.parse(response.headers.get("Date")) || Date.now(); //the clock of the times of the run
+
+                    // An import is read among the newest imports of its node: one no longer among them is ended.
+                    const run = Array.isArray(answer) ? answer.find(item => item.id === id) : answer;
+                    if (run) {
+                        const values = { ...run, done: progressMembers.reduce((sum, member) => sum + run[member], 0) };
+
+                        // The counters, wherever the run shows them, and the content it is on.
+                        document.querySelectorAll(`${shown} [data-live]`).forEach(field =>
+                            field.textContent = values[field.dataset.live] ?? "-");
+                        live.querySelector("[data-live-bar]").style.width =
+                            run.totalPins > 0 ? `${100 * values.done / run.totalPins}%` : "0";
+
+                        // The time it ran for and the one it is left with, at the pace it kept until now.
+                        if (run.startedDateTime === null) {
+                            times.textContent = "waiting to start";
+                        } else {
+                            const elapsed = Math.max((now - Date.parse(run.startedDateTime)) / 1000, 0);
+                            times.textContent = `running for ${duration(elapsed)}` +
+                                (values.done > 0 && run.totalPins > values.done ?
+                                    `, about ${duration(elapsed * (run.totalPins - values.done) / values.done)} left` :
+                                    "");
+                        }
+
+                        // The records the run added: the rows of the page, as the server renders it now, not listed yet.
+                        if (records && values.done !== done) {
+                            const page = new DOMParser().parseFromString(
+                                await (await fetch(location.href, { cache: "no-store" })).text(),
+                                "text/html");
+                            const listed = new Set([...records.children].map(row => row.dataset.record));
+                            records.prepend(...[...page.querySelectorAll(`${shown} [data-records-page="0"] > tr`)]
+                                .filter(row => !listed.has(row.dataset.record)));
+                            while (records.children.length > Number(records.dataset.pageSize))
+                                records.lastElementChild.remove();
+                        }
+                        done = values.done;
+                    }
+
+                    // An ended run changed the page: the pins it corrected or imported, its end, nothing to stop. The
+                    // page is loaded again as the run left it, unless a text being typed would be lost.
+                    isEnded = !run || run.completedDateTime !== null;
+                    if (isEnded) {
+                        if ([...document.querySelectorAll("input[type=text], textarea")].every(field => field.value === field.defaultValue))
+                            location.reload();
+                        else
+                            times.textContent = "ended: load the page again to see it as the run left it";
+                    }
+                } catch {
+                    // Not answered: asked again.
+                } finally {
+                    if (!isEnded)
+                        setTimeout(follow, 2000);
+                }
+            };
+            follow();
+        });
+    </script>
+}

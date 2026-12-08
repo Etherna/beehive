@@ -46,6 +46,7 @@ namespace Etherna.Beehive.Services.Domain
         private readonly Mock<IBackgroundJobClient> backgroundJobClientMock = new();
         private readonly List<PinsCheck> checks = [];
         private readonly Mock<IHangfireJobsMonitor> hangfireJobsMonitorMock = new();
+        private readonly List<PinCheck> pinChecks = [];
         private readonly Mock<IPinIntegrityService> pinIntegrityServiceMock = new();
         private readonly List<FakeResourceLockLease> pinsCheckLeases = [];
         private readonly PinsCheckService service;
@@ -77,7 +78,14 @@ namespace Etherna.Beehive.Services.Domain
                 .Callback((PinsCheck check, FilterDefinition<PinsCheck>[]? _, CancellationToken _) =>
                     checks.Remove(check))
                 .Returns(Task.CompletedTask);
+            var pinChecksMock = new Mock<IRepository<PinCheck, string>>();
+            pinChecksMock.Setup(r => r.QueryElementsAsync(
+                    It.IsAny<Func<IQueryable<PinCheck>, Task<List<PinCheck>>>>(),
+                    null))
+                .Returns((Func<IQueryable<PinCheck>, Task<List<PinCheck>>> query, AggregateOptions? _) =>
+                    query(InMemoryQueryable.Of(pinChecks)));
             var dbContextMock = new Mock<IBeehiveDbContext>();
+            dbContextMock.Setup(c => c.PinChecks).Returns(pinChecksMock.Object);
             dbContextMock.Setup(c => c.PinsChecks).Returns(checksMock.Object);
 
             backgroundJobClientMock.Setup(c => c.Create(It.IsAny<Job>(), It.IsAny<IState>())).Returns(JobId);
@@ -202,6 +210,54 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         [Fact]
+        public async Task GetPinChecksAnswersAPageOfTheRecordsOfTheCheckNewestFirst()
+        {
+            // Setup.
+            var check = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
+            for (var seed = 1; seed <= 5; seed++)
+                AddPinCheck(check, seed, r => r.SetChecked(153, 0, 0));
+
+            // Action.
+            var firstPage = await service.GetPinChecksAsync(check.Id, null, 0, 2, TestContext.Current.CancellationToken);
+            var lastPage = await service.GetPinChecksAsync(check.Id, null, 2, 2, TestContext.Current.CancellationToken);
+
+            // Assert.
+            Assert.Equal(["record-5", "record-4"], firstPage.Select(r => r.Id));
+            Assert.Equal(["record-1"], lastPage.Select(r => r.Id));
+        }
+
+        [Theory]
+        [InlineData(null, new[] { 4, 3, 2, 1 })]
+        [InlineData(PinCheckOutcome.Complete, new[] { 1 })]
+        [InlineData(PinCheckOutcome.Failed, new[] { 4 })]
+        [InlineData(PinCheckOutcome.Incomplete, new[] { 2 })]
+        [InlineData(PinCheckOutcome.Invalid, new[] { 3 })]
+        public async Task GetPinChecksAnswersTheRecordsOfTheAskedOutcomeOnly(PinCheckOutcome? outcome, int[] expectedSeeds)
+        {
+            ArgumentNullException.ThrowIfNull(expectedSeeds);
+
+            // Setup.
+            //a record of each outcome, and one of another check
+            var otherCheck = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
+            otherCheck.Start(1, []);
+            otherCheck.Complete();
+            var check = await service.StartCheckAsync(cancellationToken: TestContext.Current.CancellationToken);
+            AddPinCheck(check, 1, r => r.SetChecked(153, 0, 0));
+            AddPinCheck(check, 2, r => r.SetChecked(153, 2, 0));
+            AddPinCheck(check, 3, r => r.SetChecked(153, 2, 1));
+            AddPinCheck(check, 4, r => r.SetFailed("The reference is not pinned"));
+            AddPinCheck(otherCheck, 5, r => r.SetChecked(153, 0, 0));
+
+            // Action.
+            var records = await service.GetPinChecksAsync(check.Id, outcome, 0, 100, TestContext.Current.CancellationToken);
+
+            // Assert.
+            Assert.Equal(expectedSeeds.Select(seed => $"record-{seed}"), records.Select(r => r.Id)); //newest first
+            if (outcome.HasValue)
+                Assert.All(records, r => Assert.Equal(outcome.Value, r.Outcome));
+        }
+
+        [Fact]
         public async Task RefusesAStateThatIsNoneOfAPin()
         {
             // Action and assert.
@@ -316,6 +372,19 @@ namespace Etherna.Beehive.Services.Domain
             Assert.True(check.ChecksRequestedReferences);
             Assert.Equal([Reference], check.RequestedReferences);
             Assert.Empty(check.RequestedPinStates);
+        }
+
+        // Helpers.
+        /// <summary>
+        /// Add the record of a pin to a check, each one a minute after the previous
+        /// </summary>
+        private void AddPinCheck(PinsCheck check, int seed, Action<PinCheck> setOutcome)
+        {
+            var record = new PinCheck(check, $"cc{seed:x62}");
+            ReflectionHelper.SetValue(record, r => r.Id, $"record-{seed}");
+            ReflectionHelper.SetValue(record, r => r.CreationDateTime, new DateTime(2026, 11, 23, 10, seed, 0, DateTimeKind.Utc));
+            setOutcome(record);
+            pinChecks.Add(record);
         }
     }
 }

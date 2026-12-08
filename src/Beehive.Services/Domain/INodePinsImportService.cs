@@ -31,10 +31,26 @@ namespace Etherna.Beehive.Services.Domain
         Task<long> DeleteImportsAsync(string nodeId, bool? failed);
 
         /// <summary>
+        /// An import, by its id. An import whose job is gone without completing it is failed
+        /// </summary>
+        Task<NodePinsImport> GetImportAsync(string importId);
+
+        /// <summary>
         /// The imports of a node, or of every node when none is given, newest first. An import whose job is gone
         /// without completing it is failed
         /// </summary>
         Task<IReadOnlyList<NodePinsImport>> GetImportsAsync(int page, int take, string? nodeId = null);
+
+        /// <summary>
+        /// The pin records of an import of a node, newest first: every one of them, or the ones of an outcome
+        /// </summary>
+        /// <param name="outcome">The outcome of the records to answer: null for every record</param>
+        Task<IReadOnlyList<NodePinImport>> GetPinImportsAsync(
+            string nodeId,
+            string importId,
+            NodePinImportOutcome? outcome,
+            int page,
+            int take);
 
         /// <summary>
         /// The contents pinned on a node right now, and the ones among them that beehive doesn't hold in full yet

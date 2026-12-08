@@ -16,6 +16,7 @@ using Etherna.Beehive.Domain.Exceptions;
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services.Extensions;
+using Etherna.Beehive.Services.Tasks.Trigger;
 using Etherna.Beehive.Services.Utilities;
 using Etherna.Beehive.Services.Utilities.Models;
 using Etherna.MongoDB.Driver;
@@ -24,6 +25,7 @@ using Etherna.Scrinium.Core.Serialization.Modifiers;
 using Etherna.Scrinium.Core.Utility;
 using Etherna.SwarmSdk.Chunks;
 using Etherna.SwarmSdk.Models;
+using Hangfire;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
@@ -34,6 +36,7 @@ using System.Threading.Tasks;
 namespace Etherna.Beehive.Services.Domain
 {
     public sealed class PinService(
+        IBackgroundJobClient backgroundJobClient,
         IBeeNodeLiveManager beeNodeLiveManager,
         IBeehiveDbContext dbContext,
         ILogger<PinService> logger,
@@ -58,6 +61,26 @@ namespace Etherna.Beehive.Services.Domain
 
         public Task<bool> IsLockedAsync(string chunkPinId) =>
             dbContext.IsResourceLockedAsync(ResourceLockNamespaces.ChunkPins, chunkPinId);
+
+        public async Task<bool> PinAsync(SwarmReference reference, bool inBackground)
+        {
+            // Find the pin of the reference, or create it.
+            var pin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Reference == reference);
+            if (pin is null)
+            {
+                pin = new ChunkPin(reference);
+                await dbContext.ChunkPins.CreateAsync(pin);
+            }
+            else if (pin.State == ChunkPinState.Succeeded)
+                return true;
+
+            if (inBackground)
+                backgroundJobClient.Enqueue<IPinChunksTask>(t => t.RunAsync(pin.Id, CancellationToken.None));
+            else
+                await PinChunksAsync(pin.Id, null); //the chunks are read from the healthy nodes
+
+            return false;
+        }
 
         public async Task<PinChunksResult> PinChunksAsync(
             string chunkPinId,
@@ -147,18 +170,40 @@ namespace Etherna.Beehive.Services.Domain
 
         public async Task<bool> TryDeletePinAsync(SwarmReference pinReference)
         {
-            // Try find pin and acquire lock on it.
             var pin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Reference == pinReference);
+            return pin is not null && await TryDeletePinByIdAsync(pin.Id);
+        }
+
+        public async Task<bool> TryDeletePinByIdAsync(string chunkPinId)
+        {
+            // Try find pin and acquire lock on it.
+            var pin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Id == chunkPinId);
             if (pin is null)
                 return false;
-            
+            if (!pin.Reference.HasValue && !pin.IsExpired) //the upload creating it holds no lock on it
+                throw new InvalidOperationException($"Pin {pin.Id} has no reference yet: its upload may still be running");
+
             await using var pinLockLease = await AcquireLockAsync(pin.Id, true);
-            
+
             // Delete it. Its references are pulled from the chunks in background, by the delete
             // policy declared on the chunk pins reference serializer.
             await dbContext.ChunkPins.DeleteAsync(pin);
-            logger.PinDeleted(pinReference);
-            
+            if (pin.Reference.HasValue)
+                logger.PinDeleted(pin.Reference.Value);
+            else
+                logger.PinWithoutReferenceDeleted(pin.Id);
+
+            return true;
+        }
+
+        public async Task<bool> TryEnqueuePinChunksAsync(string chunkPinId)
+        {
+            var pin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Id == chunkPinId);
+            if (pin is null)
+                return false;
+
+            backgroundJobClient.Enqueue<IPinChunksTask>(t => t.RunAsync(pin.Id, CancellationToken.None));
+
             return true;
         }
 
