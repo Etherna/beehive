@@ -193,6 +193,83 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         [Fact]
+        public async Task UploadQueuesTheRefsOfItsChunksInBoundedBatches()
+        {
+            // Setup.
+            //a content of one chunk more than a batch of refs
+            var chunksCount = DataService.PushRefsCreationBatchSize + 1;
+            List<SwarmHash> uploadedHashes = [];
+            List<PushingChunkRef[]> createdBatches = [];
+
+            //the writes of the upload and the scopes of transient models they run in, in their order
+            List<string> dbEvents = [];
+            db.DbContextMock.Setup(c => c.StartTransientModelsScope())
+                .Returns(() =>
+                {
+                    dbEvents.Add("scope starts");
+                    var scopeMock = new Mock<IDisposable>();
+                    scopeMock.Setup(s => s.Dispose()).Callback(() => dbEvents.Add("scope ends"));
+                    return scopeMock.Object;
+                });
+            db.SwarmChunksMock.Setup(r => r.CreateAsync(It.IsAny<IEnumerable<Chunk>>(), It.IsAny<CancellationToken>()))
+                .Callback(() => dbEvents.Add("chunks"))
+                .Returns(Task.CompletedTask);
+            postageBatchServiceMock.Setup(s => s.StoreStampedChunksAsync(
+                    It.IsAny<PostageBatchCache>(),
+                    It.IsAny<HashSet<SwarmHash>>(),
+                    It.IsAny<IPostageStamper>()))
+                .Callback(() => dbEvents.Add("stamps"))
+                .Returns(Task.CompletedTask);
+            chunkPushQueueMock.Setup(r => r.CreateAsync(It.IsAny<IEnumerable<PushingChunkRef>>(), It.IsAny<CancellationToken>()))
+                .Returns((IEnumerable<PushingChunkRef> refs, CancellationToken _) =>
+                {
+                    dbEvents.Add("refs");
+                    createdBatches.Add(refs.ToArray());
+                    return Task.CompletedTask;
+                });
+
+            // Action.
+            await service.UploadAsync(
+                BatchId,
+                null,
+                false,
+                false,
+                async (chunkStore, _, cancellationToken) =>
+                {
+                    for (var i = 0; i < chunksCount; i++)
+                    {
+                        var spanData = SwarmCac.BuildFromData(SwarmHash.Zero, BitConverter.GetBytes(i)).SpanData;
+                        var chunk = new SwarmCac(new SwarmChunkBmt().Hash(spanData), spanData);
+
+                        uploadedHashes.Add(chunk.Hash);
+                        await chunkStore.AddAsync(chunk, cancellationToken);
+                    }
+
+                    return new SwarmReference(uploadedHashes[^1], null);
+                });
+
+            // Assert.
+            //no creation takes more refs than a batch
+            Assert.Equal(2, createdBatches.Count);
+            Assert.All(createdBatches, refs => Assert.InRange(refs.Length, 1, DataService.PushRefsCreationBatchSize));
+            //together they queue every chunk once, on the batch of the upload
+            var queuedRefs = createdBatches.SelectMany(refs => refs).ToList();
+            Assert.Equal(chunksCount, queuedRefs.Count);
+            Assert.Equal(uploadedHashes.ToHashSet(), queuedRefs.Select(r => r.Hash).ToHashSet());
+            Assert.All(queuedRefs, r => Assert.Equal(BatchId, r.BatchId));
+            //the chunks leave the db context before the stamps and the refs are created, and so does each batch of
+            //refs before the next one: no creation compares again the models of the ones before it
+            Assert.Equal(
+                [
+                    "scope starts", "chunks", "scope ends",
+                    "stamps",
+                    "scope starts", "refs", "scope ends",
+                    "scope starts", "refs", "scope ends"
+                ],
+                dbEvents);
+        }
+
+        [Fact]
         public async Task UploadStopsItsChunkingAtTheLossOfTheBatchLockAndRecordsNothing()
         {
             // Setup.

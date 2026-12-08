@@ -23,17 +23,22 @@ using Etherna.Scrinium.Core.Repositories;
 using Etherna.Scrinium.Core.Utility;
 using Etherna.SwarmSdk;
 using Etherna.SwarmSdk.Exceptions;
+using Etherna.SwarmSdk.Hashing.Postage;
+using Etherna.SwarmSdk.Hashing.Signer;
 using Etherna.SwarmSdk.Models;
+using Etherna.SwarmSdk.Stores;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
+using PostageStamp = Etherna.Beehive.Domain.Models.PostageStamp;
 
 namespace Etherna.Beehive.Services.Domain
 {
@@ -256,6 +261,90 @@ namespace Etherna.Beehive.Services.Domain
             Assert.Equal(2, result.Length);
             Assert.Null(Assert.Single(result, b => b.BatchId == BatchOnNodeAId).Error);
             AssertDegradedFromCache(Assert.Single(result, b => b.BatchId == BatchOnNodeBId), expectedError);
+        }
+
+        [Fact]
+        public async Task StoreStampedChunksCountsTheStampsInTheBucketsThenCreatesThemInBoundedBatches()
+        {
+            // Setup.
+            //an upload that stamped one chunk more than a batch of stamps, each chunk in a bucket of its own
+            var batchCache = new PostageBatchCache(BatchOnNodeAId, new uint[PostageBuckets.BucketsSize], 20, true, NodeAId);
+            using var postageBuckets = new PostageBuckets(batchCache.Buckets.ToArray());
+            var stamper = new PostageStamper(
+                new FakeSigner(),
+                new PostageStampIssuer(
+                    new PostageBatch(
+                        id: batchCache.BatchId,
+                        amount: 0,
+                        blockNumber: 0,
+                        depth: batchCache.Depth,
+                        exists: true,
+                        isImmutable: batchCache.IsImmutable,
+                        isUsable: true,
+                        label: null,
+                        ttl: TimeSpan.FromDays(3650),
+                        utilization: 0),
+                    null,
+                    postageBuckets),
+                new MemoryStampStore());
+            var stampedHashes = Enumerable.Range(0, PostageBatchService.StampsCreationBatchSize + 1)
+                .Select(i => (SwarmHash)(i.ToString("x4", CultureInfo.InvariantCulture) + new string('0', 60)))
+                .ToList();
+            foreach (var hash in stampedHashes)
+                stamper.Stamp(hash);
+
+            //the writes on the db and the scopes of transient models they run in, in their order
+            List<string> dbWrites = [];
+            dbContextMock.Setup(c => c.StartTransientModelsScope())
+                .Returns(() =>
+                {
+                    dbWrites.Add("scope starts");
+                    var scopeMock = new Mock<IDisposable>();
+                    scopeMock.Setup(s => s.Dispose()).Callback(() => dbWrites.Add("scope ends"));
+                    return scopeMock.Object;
+                });
+            List<PostageStamp[]> createdBatches = [];
+            var postageStampsMock = new Mock<IRepository<PostageStamp, string>>();
+            postageStampsMock.Setup(r => r.CreateAsync(It.IsAny<IEnumerable<PostageStamp>>(), It.IsAny<CancellationToken>()))
+                .Returns((IEnumerable<PostageStamp> stamps, CancellationToken _) =>
+                {
+                    dbWrites.Add("stamps");
+                    createdBatches.Add(stamps.ToArray());
+                    return Task.CompletedTask;
+                });
+            dbContextMock.Setup(c => c.PostageStamps).Returns(postageStampsMock.Object);
+            Mock.Get(dbContextMock.Object.PostageBatchesCache)
+                .Setup(r => r.TryFindOneAndUpdateAsync(
+                    It.IsAny<FilterDefinition<PostageBatchCache>>(),
+                    It.IsAny<UpdateDefinition<PostageBatchCache>>(),
+                    It.IsAny<FindOneAndUpdateOptions<PostageBatchCache>>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns(() =>
+                {
+                    dbWrites.Add("buckets");
+                    return Task.FromResult<PostageBatchCache?>(batchCache);
+                });
+
+            // Action.
+            await service.StoreStampedChunksAsync(batchCache, [], stamper);
+
+            // Assert.
+            //the buckets count the stamps before any of them is created: a failure among the batches leaves no stamp
+            //out of the count. Each batch leaves the db context before the next one
+            Assert.Equal(
+                [
+                    "buckets",
+                    "scope starts", "stamps", "scope ends",
+                    "scope starts", "stamps", "scope ends"
+                ],
+                dbWrites);
+            //no creation takes more stamps than a batch
+            Assert.All(createdBatches, stamps => Assert.InRange(stamps.Length, 1, PostageBatchService.StampsCreationBatchSize));
+            //together they create the stamp of every chunk once, on the batch
+            var createdStamps = createdBatches.SelectMany(stamps => stamps).ToList();
+            Assert.Equal(stampedHashes.Count, createdStamps.Count);
+            Assert.Equal(stampedHashes.ToHashSet(), createdStamps.Select(s => s.ChunkHash).ToHashSet());
+            Assert.All(createdStamps, s => Assert.Equal(BatchOnNodeAId, s.BatchId));
         }
 
         [Fact]

@@ -39,6 +39,16 @@ namespace Etherna.Beehive.Services.Domain
         ILogger<PostageBatchService> logger)
         : IPostageBatchService
     {
+        // Consts.
+        /// <summary>
+        /// The postage stamps of an upload created in one transaction
+        /// </summary>
+        /// <remarks>
+        /// A transaction lives in the cache of MongoDB until its commit, and for 60 seconds at most: one for the
+        /// stamps of a whole upload grows with it, and at 100,000 stamps it doesn't fit a cache of 1 GB.
+        /// </remarks>
+        public const int StampsCreationBatchSize = 5000;
+
         // Methods.
         public async Task<IResourceLockLease> AcquireLockAsync(
             PostageBatchId batchId,
@@ -189,19 +199,9 @@ namespace Etherna.Beehive.Services.Domain
             ArgumentNullException.ThrowIfNull(postageBatchCache);
             ArgumentNullException.ThrowIfNull(newPostageStamper);
             
-            // Add new postage stamps.
-            var newPostageStamps = newPostageStamper.StampStore.GetItems()
-                .Where(s => !stampedChunkHashesCache.Contains(s.ChunkHash))
-                .Select(s => new PostageStamp(
-                    postageBatchCache.BatchId,
-                    s.ChunkHash,
-                    s.BucketIndex.BucketId,
-                    s.BucketIndex.BucketCounter))
-                .ToArray();
-            if (newPostageStamps.Length != 0)
-                await dbContext.PostageStamps.CreateAsync(newPostageStamps);
-            
-            // Update postage batch buckets.
+            // Update postage batch buckets, before creating the stamps they count. A failure among the stamps leaves
+            // the buckets ahead of them, never behind: a slot counted and not used is lost to the batch, while a slot
+            // used and not counted would be issued again, to another chunk.
             var updates = new List<UpdateDefinition<PostageBatchCache>>();
             
             var bucketsIncrement = postageBatchCache.Buckets.Zip(newPostageStamper.StampIssuer.Buckets.GetBuckets())
@@ -218,6 +218,18 @@ namespace Etherna.Beehive.Services.Domain
                     Builders<PostageBatchCache>.Filter.Eq(m => m.BatchId, postageBatchCache.BatchId),
                     Builders<PostageBatchCache>.Update.Combine(updates),
                     new FindOneAndUpdateOptions<PostageBatchCache>());
+
+            // Add new postage stamps, in bounded batches.
+            var newPostageStamps = newPostageStamper.StampStore.GetItems()
+                .Where(s => !stampedChunkHashesCache.Contains(s.ChunkHash))
+                .Select(s => new PostageStamp(
+                    postageBatchCache.BatchId,
+                    s.ChunkHash,
+                    s.BucketIndex.BucketId,
+                    s.BucketIndex.BucketCounter));
+            foreach (var stamps in newPostageStamps.Chunk(StampsCreationBatchSize))
+                using (dbContext.StartTransientModelsScope()) //the stamps of a batch leave the db context with it
+                    await dbContext.PostageStamps.CreateAsync(stamps);
         }
 
         public async Task<EthTxHash> TopUpPostageBatchAsync(
