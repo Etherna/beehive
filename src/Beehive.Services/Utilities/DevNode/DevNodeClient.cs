@@ -30,12 +30,13 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
     /// <summary>
     /// Emulated bee node client for local development, starting clean.
     /// Supports postage batch creation and reading, chunk and soc uploads, and the pins of the chunks it holds,
-    /// with in-memory stores; any other operation fails with a <see cref="SwarmSdkApiException"/>,
-    /// as an unsupported node API would do.
+    /// with in-memory stores, and answers its status as a node in the network; any other operation fails with a
+    /// <see cref="SwarmSdkApiException"/>, as an unsupported node API would do.
     /// </summary>
     internal sealed partial class DevNodeClient : ISwarmClient
     {
         // Consts.
+        private const int ConnectedPeers = 100; //a node in the network: the dev node stands for it, never isolated
         private static readonly ChainState DevChainState = new(
             Block: 1,
             ChainTip: 1,
@@ -239,6 +240,24 @@ namespace Etherna.Beehive.Services.Utilities.DevNode
             string? actHistoryAddress = null,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(chunks.ContainsKey(hash));
+
+        public Task<StatusNode> StatusNodeAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new StatusNode(
+                beeMode: StatusBeeMode.Full,
+                batchCommitment: 0,
+                committedDepth: 0,
+                connectedPeers: ConnectedPeers,
+                isWarmingUp: false,
+                isReachable: true,
+                lastSyncedBlock: (long)DevChainState.Block,
+                neighborhoodSize: 0,
+                overlay: OverlayAddress,
+                proximity: 0,
+                pullsyncRate: 0,
+                reserveSize: chunks.Count,
+                reserveSizeWithinRadius: chunks.Count,
+                requestFailed: null,
+                storageRadius: 0));
 
         public Task<EthTxHash> TopUpPostageBatchAsync(
             PostageBatchId batchId,

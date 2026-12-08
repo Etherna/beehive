@@ -24,6 +24,7 @@ namespace Etherna.Beehive.Configs
         public const string ChunksMigrationAdminPath = "/admin/chunks-migration";
         public const string DatabaseAdminPath = "/admin/db";
         public const string HangfireAdminPath = "/admin/hangfire";
+        public const string NodesAdminPath = "/admin/nodes";
         public const string PinsAdminPath = "/admin/pins";
         public const string ScalarPath = "/scalar";
         

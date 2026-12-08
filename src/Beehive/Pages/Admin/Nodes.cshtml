@@ -1,0 +1,130 @@
+@page "/admin/nodes"
+@model Etherna.Beehive.Pages.Admin.NodesModel
+@{
+    ViewData["Title"] = "Nodes";
+}
+
+<h1>Nodes</h1>
+<p class="text-muted">
+    The bee nodes beehive manages, as the last heartbeat read them: every 10 seconds each node is asked whether it is
+    alive, and for its status. A node is isolated when it is connected to fewer than @Model.MinConnectedPeers peers,
+    is not reachable by its peers, or doesn't answer: the chunk pushes and the batch purchases skip it until it is back
+    in the network.
+</p>
+
+@if (Model.Message is not null)
+{
+    <div class="alert alert-info text-break">@Model.Message</div>
+}
+
+<form method="post" asp-page-handler="Add" class="row g-2 align-items-center mb-3">
+    <div class="col-auto">
+        <button class="btn btn-outline-primary btn-sm" type="submit">Register a node</button>
+    </div>
+    <div class="col-auto">
+        <input class="form-control form-control-sm font-monospace" type="text" name="newConnectionString"
+               placeholder="api url, as http://bee-node-1:1633/" aria-label="Api url of the node" required />
+    </div>
+    <div class="col-auto form-check">
+        <input class="form-check-input" type="checkbox" name="newEnableBatchCreation" value="true" id="new-batch-creation" checked />
+        <label class="form-check-label" for="new-batch-creation">buy postage batches on it</label>
+    </div>
+</form>
+
+<table class="table table-sm small align-middle">
+    <thead>
+        <tr>
+            <th>Node</th>
+            <th>State</th>
+            <th>Network</th>
+            <th>Addresses</th>
+            <th>Last heartbeat</th>
+            <th>Configuration</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var node in Model.Nodes)
+        {
+            var status = node.Status;
+            var isRead = status.HeartbeatTimeStamp != default;
+            <tr>
+                <td>
+                    <span class="font-monospace">@node.Id</span>
+                    <div class="text-muted text-break">@node.Client.NodeUrl</div>
+                </td>
+                <td>
+                    @if (!isRead)
+                    {
+                        <span class="text-muted">not read yet</span>
+                    }
+                    else if (status.IsAlive)
+                    {
+                        <span class="badge bg-success">alive</span>
+                    }
+                    else
+                    {
+                        <span class="badge bg-danger">not alive</span>
+                        <div class="text-danger">@status.NotAliveReason</div>
+                    }
+                </td>
+                <td>
+                    @if (!isRead)
+                    {
+                        <span class="text-muted">not read yet</span>
+                    }
+                    else if (status.IsIsolated)
+                    {
+                        <span class="badge bg-danger">isolated</span>
+                        <div class="text-danger">@status.IsolationReason</div>
+                    }
+                    else
+                    {
+                        <span class="badge bg-success">in the network</span>
+                    }
+                    @if (status.ConnectedPeers is { } connectedPeers)
+                    {
+                        <div class="text-muted">
+                            @connectedPeers connected peers, @(status.IsReachable == true ? "reachable" : "not reachable")@(status.IsWarmingUp == true ? ", warming up" : ""),
+                            storage radius @status.StorageRadius
+                        </div>
+                    }
+                </td>
+                <td class="font-monospace text-break" style="max-width: 22rem">
+                    @if (status.Addresses is { } addresses)
+                    {
+                        <div>overlay @addresses.Overlay</div>
+                        <div>ethereum @addresses.Ethereum</div>
+                    }
+                </td>
+                <td>@(isRead ? status.HeartbeatTimeStamp.ToString("u") : "-")</td>
+                <td>
+                    @if (node.IsDevNode)
+                    {
+                        <span class="text-muted">the emulated dev node, standing in while no node is registered</span>
+                    }
+                    else
+                    {
+                        <div class="d-flex flex-wrap gap-1 align-items-center">
+                            <form method="post" asp-page-handler="Update" class="d-flex flex-wrap gap-1 align-items-center">
+                                <input type="hidden" name="nodeId" value="@node.Id" />
+                                <input class="form-control form-control-sm font-monospace" style="max-width: 16rem" type="text"
+                                       name="connectionString" value="@node.Client.NodeUrl" aria-label="Api url of the node" required />
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="enableBatchCreation" value="true"
+                                           id="batch-creation-@node.Id" checked="@node.IsBatchCreationEnabled" />
+                                    <label class="form-check-label" for="batch-creation-@node.Id">postage batches</label>
+                                </div>
+                                <button class="btn btn-outline-primary btn-sm" type="submit">Save</button>
+                            </form>
+                            <form method="post" asp-page-handler="Remove"
+                                  onsubmit="return confirm('Remove node @node.Id? The postage batches it owns can\'t be used anymore, not even after registering it again.');">
+                                <input type="hidden" name="nodeId" value="@node.Id" />
+                                <button class="btn btn-outline-danger btn-sm" type="submit">Remove</button>
+                            </form>
+                        </div>
+                    }
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>

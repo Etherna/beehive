@@ -469,7 +469,8 @@ namespace Etherna.Beehive.Areas.Api
                 .NotProduces200()
                 .Produces<PostageBatchIdWithTxHashDto>(StatusCodes.Status201Created)
                 .Produces(StatusCodes.Status400BadRequest)
-                .Produces(StatusCodes.Status429TooManyRequests);
+                .Produces(StatusCodes.Status429TooManyRequests)
+                .Produces(StatusCodes.Status503ServiceUnavailable);
         }
     }
 }

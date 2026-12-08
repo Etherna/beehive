@@ -111,7 +111,8 @@ namespace Etherna.Beehive.Services.Tasks.Background
             await using (lockLease)
             {
                 // Identify the node owner of the postage batch. Without a node able to take them the chunk refs stay
-                // in queue with their attempts, and the batch is tried again later: a node can be away for long.
+                // in queue with their attempts, and the batch is tried again later: a node can be away for long. An
+                // isolated node would take them, and keep them in its own store with no peer to push them to.
                 var ownerNode = await postageBatchService.TryGetPostageBatchOwnerNodeAsync(batchId);
                 if (ownerNode is null)
                 {
@@ -122,6 +123,12 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 if (ownerNode.Status.NotAliveReason is not null)
                 {
                     logger.PostageBatchPushesDeferredOnNodeNotAlive(batchId, ownerNode.Id);
+                    deferredBatches[batchId] = DateTime.UtcNow + RetryBatchAfter;
+                    return true;
+                }
+                if (ownerNode.Status.IsIsolated)
+                {
+                    logger.PostageBatchPushesDeferredOnNodeIsolated(batchId, ownerNode.Id);
                     deferredBatches[batchId] = DateTime.UtcNow + RetryBatchAfter;
                     return true;
                 }

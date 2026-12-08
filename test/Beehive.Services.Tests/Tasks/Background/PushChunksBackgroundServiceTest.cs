@@ -301,6 +301,37 @@ namespace Etherna.Beehive.Services.Tasks.Background
         }
 
         [Fact]
+        public async Task LeavesInQueueTheChunksOfAnIsolatedNodeUntilItIsBackInTheNetwork()
+        {
+            var waiting = Enqueue(BatchA, 1);
+            NodeNetworkStatuses.Isolate(nodeA.Instance.Status);
+            using var quickService = new PushChunksBackgroundService(
+                new Mock<IBeeNodeLiveManager>().Object,
+                logger,
+                new Mock<ISerializerModifierAccessor>().Object,
+                scopeFactoryMock.Object)
+            {
+                RetryBatchAfter = TimeSpan.Zero
+            };
+
+            Assert.True(await quickService.TryProcessWorkAsync(CancellationToken.None)); //deferred
+            var queueWhileIsolated = queue.ToArray();
+            var (failedAttemptsWhileIsolated, handledDateTimeWhileIsolated) = (waiting.FailedAttempts, waiting.HandledDateTime);
+            var nodeCallsWhileIsolated = nodeA.ClientMock.Invocations.Count;
+            nodeA.Instance.Status.NetworkStatusRead(NodeNetworkStatuses.New(100, true), NodeNetworkStatuses.MinConnectedPeers); //back in the network
+            Assert.True(await quickService.TryProcessWorkAsync(CancellationToken.None));
+
+            Assert.Equal([waiting], queueWhileIsolated);
+            Assert.Equal(0, failedAttemptsWhileIsolated);
+            Assert.Null(handledDateTimeWhileIsolated);
+            Assert.Equal(0, nodeCallsWhileIsolated);
+            Assert.Single(logger.Events, e =>
+                e.Level == LogLevel.Warning && e.EventName == "PostageBatchPushesDeferredOnNodeIsolated");
+            Assert.Equal([waiting.Hash], pushedHashes);
+            Assert.Empty(queue);
+        }
+
+        [Fact]
         public async Task LeavesInQueueTheChunksOfANodeNotAliveWithoutCallingIt()
         {
             var waiting = Enqueue(BatchA, 1);
@@ -387,7 +418,8 @@ namespace Etherna.Beehive.Services.Tasks.Background
             };
 
             Assert.True(await quickService.TryProcessWorkAsync(CancellationToken.None)); //deferred
-            nodeA.Instance.Status.SucceededHeartbeatAttempt(DateTime.UtcNow); //the node is back
+            nodeA.Instance.Status.SucceededHeartbeatAttempt(DateTime.UtcNow); //the node is back, in the network
+            nodeA.Instance.Status.NetworkStatusRead(NodeNetworkStatuses.New(100, true), NodeNetworkStatuses.MinConnectedPeers);
             Assert.True(await quickService.TryProcessWorkAsync(CancellationToken.None));
 
             Assert.Equal([waiting.Hash], pushedHashes);

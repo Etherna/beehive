@@ -232,6 +232,7 @@ namespace Etherna.Beehive
             services.AddScoped<IFeedService, FeedService>();
 
             // Configure options.
+            services.Configure<BeeNodesOptions>(config.GetSection(BeeNodesOptions.ConfigPosition));
             services.Configure<CashoutAllNodesChequesOptions>(config.GetSection(CashoutAllNodesChequesOptions.ConfigPosition));
             services.Configure<DevNodeOptions>(config.GetSection(DevNodeOptions.ConfigPosition));
             services.Configure<NodesAddressMaintainerOptions>(config.GetSection(NodesAddressMaintainerOptions.ConfigPosition));

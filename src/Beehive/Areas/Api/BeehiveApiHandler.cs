@@ -23,7 +23,6 @@ using Etherna.Beehive.Services.Utilities;
 using Etherna.MongoDB.Driver.Linq;
 using Etherna.SwarmSdk.Models;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -35,8 +34,8 @@ namespace Etherna.Beehive.Areas.Api
     public sealed class BeehiveApiHandler(
         IBeehiveDbContext beehiveDbContext,
         IBeeNodeLiveManager beeNodeLiveManager,
+        IBeeNodeService beeNodeService,
         IChunksMigrationService chunksMigrationService,
-        ILogger<BeehiveApiHandler> logger,
         INodePinsImportService nodePinsImportService,
         IPinsCheckService pinsCheckService)
         : IBeehiveApiHandler
@@ -46,16 +45,9 @@ namespace Etherna.Beehive.Areas.Api
             {
                 ArgumentNullException.ThrowIfNull(nodeInput);
 
-                // Create node.
-                var node = new BeeNode(
+                await beeNodeService.AddNodeAsync(
                     new Uri(nodeInput.ConnectionString, UriKind.Absolute),
                     nodeInput.EnableBatchCreation);
-                await beehiveDbContext.BeeNodes.CreateAsync(node);
-
-                logger.NodeRegistered(
-                    node.Id,
-                    node.ConnectionString,
-                    node.IsBatchCreationEnabled);
 
                 return Results.Created();
             });
@@ -101,15 +93,20 @@ namespace Etherna.Beehive.Areas.Api
                 return Results.Json(
                     new BeeNodeDto(
                         node.Id,
+                        nodeInstance.Status.ConnectedPeers,
                         node.ConnectionString,
                         nodeInstance.Status.Errors,
                         nodeInstance.Status.Addresses?.Ethereum,
                         nodeInstance.Status.HeartbeatTimeStamp,
                         nodeInstance.Status.IsAlive,
                         node.IsBatchCreationEnabled,
+                        nodeInstance.Status.IsIsolated,
+                        nodeInstance.Status.IsReachable,
+                        nodeInstance.Status.IsWarmingUp,
                         nodeInstance.Status.Addresses?.Overlay,
                         nodeInstance.Status.Addresses?.PssPublicKey,
-                        nodeInstance.Status.Addresses?.PublicKey),
+                        nodeInstance.Status.Addresses?.PublicKey,
+                        nodeInstance.Status.StorageRadius),
                     CommonConsts.BeehiveV04JsonSerializerOptions);
             });
 
@@ -126,15 +123,20 @@ namespace Etherna.Beehive.Areas.Api
                     var nodeInstance = await beeNodeLiveManager.GetBeeNodeLiveInstanceAsync(node.Id);
                     nodeDtos.Add(new BeeNodeDto(
                         node.Id,
+                        nodeInstance.Status.ConnectedPeers,
                         node.ConnectionString,
                         nodeInstance.Status.Errors,
                         nodeInstance.Status.Addresses?.Ethereum,
                         nodeInstance.Status.HeartbeatTimeStamp,
                         nodeInstance.Status.IsAlive,
                         node.IsBatchCreationEnabled,
+                        nodeInstance.Status.IsIsolated,
+                        nodeInstance.Status.IsReachable,
+                        nodeInstance.Status.IsWarmingUp,
                         nodeInstance.Status.Addresses?.Overlay,
                         nodeInstance.Status.Addresses?.PssPublicKey,
-                        nodeInstance.Status.Addresses?.PublicKey));
+                        nodeInstance.Status.Addresses?.PublicKey,
+                        nodeInstance.Status.StorageRadius));
                 }
 
                 return Results.Json(
@@ -239,10 +241,8 @@ namespace Etherna.Beehive.Areas.Api
             {
                 ArgumentNullException.ThrowIfNull(id);
 
-                await beehiveDbContext.BeeNodes.DeleteAsync(id);
+                await beeNodeService.RemoveNodeAsync(id);
 
-                logger.NodeRemoved(id);
-                
                 return Results.Ok();
             });
 
@@ -312,23 +312,11 @@ namespace Etherna.Beehive.Areas.Api
                 ArgumentNullException.ThrowIfNull(id);
                 ArgumentNullException.ThrowIfNull(nodeInput);
 
-                // Update live instance and db config.
-                var nodeDb = await beehiveDbContext.BeeNodes.FindOneAsync(id);
-                var nodeLiveInstance = await beeNodeLiveManager.GetBeeNodeLiveInstanceAsync(id);
+                await beeNodeService.UpdateNodeAsync(
+                    id,
+                    new Uri(nodeInput.ConnectionString, UriKind.Absolute),
+                    nodeInput.EnableBatchCreation);
 
-                nodeDb.ConnectionString = new Uri(nodeInput.ConnectionString, UriKind.Absolute);
-            
-                nodeLiveInstance.IsBatchCreationEnabled = nodeInput.EnableBatchCreation;
-                nodeDb.IsBatchCreationEnabled = nodeInput.EnableBatchCreation;
-
-                // Update config.
-                await beehiveDbContext.SaveChangesAsync();
-            
-                beeNodeLiveManager.TryRemoveBeeNode(id);
-                beeNodeLiveManager.TryAddBeeNode(nodeDb);
-
-                logger.NodeConfigurationUpdated(id);
-                
                 return Results.Ok();
             });
 

@@ -45,6 +45,7 @@ namespace Etherna.Beehive.Services.Utilities
     /// operation.
     /// </remarks>
     internal sealed class BeeNodeLiveManager(
+        IOptions<BeeNodesOptions> beeNodesOptions,
         IOptions<DevNodeOptions> devNodeOptions,
         ILogger<BeeNodeLiveManager> logger,
         IServiceScopeFactory serviceScopeFactory)
@@ -121,7 +122,8 @@ namespace Etherna.Beehive.Services.Utilities
                 TryAddDevNodeInstance();
 
                 // Refresh nodes status, in parallel: a node not answering holds its own refresh only, within the client's bound.
-                await Task.WhenAll(beeNodeInstances.Values.Select(instance => instance.TryRefreshStatusAsync()));
+                await Task.WhenAll(beeNodeInstances.Values.Select(instance =>
+                    instance.TryRefreshStatusAsync(beeNodesOptions.Value.MinConnectedPeers)));
 
                 // Update chain state.
                 var node = await TrySelectHealthyNodeAsync(BeeNodeSelectionMode.RoundRobin, "chainState");

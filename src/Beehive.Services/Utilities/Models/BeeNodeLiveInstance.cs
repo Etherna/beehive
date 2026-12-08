@@ -30,6 +30,7 @@ namespace Etherna.Beehive.Services.Utilities.Models
     {
         // Fields.
         private readonly ILogger logger;
+        private bool? wasStatusReadable; //whether the status of the node answered at its last reading, null before the first one
 
         // Constructors.
         [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The client lives as long as the node instance")]
@@ -64,6 +65,13 @@ namespace Etherna.Beehive.Services.Utilities.Models
         public SwarmClientChunkStore ChunkStore { get; }
         public ISwarmClient Client { get; }
         public bool IsBatchCreationEnabled { get; set; }
+
+        /// <summary>
+        /// Whether the node is the emulated dev node, standing in while no node is registered: not being registered, it
+        /// can't be changed nor removed
+        /// </summary>
+        public bool IsDevNode => Client is DevNodeClient;
+
         public BeeNodeStatus Status { get; }
 
         // Public methods.
@@ -92,16 +100,18 @@ namespace Etherna.Beehive.Services.Utilities.Models
             Client.TopUpPostageBatchAsync(batchId, amount, gasPrice, gasLimit);
 
         /// <summary>
-        /// Try to refresh node live status
+        /// Try to refresh node live status: whether it is alive, and whether it is isolated
         /// </summary>
+        /// <param name="minConnectedPeers">The connected peers below which the node is isolated</param>
         /// <returns>True if node was alive</returns>
-        public async Task<bool> TryRefreshStatusAsync()
+        public async Task<bool> TryRefreshStatusAsync(int minConnectedPeers)
         {
             var heartbeatTimeStamp = DateTime.UtcNow;
 
             // The state is logged on the first heartbeat, then only when it changes.
             var isFirstHeartbeat = Status.HeartbeatTimeStamp == default;
             var wasAlive = Status.IsAlive;
+            var wasIsolated = Status.IsIsolated;
 
             // Verify node health and readiness: the client bounds each call by its operation, a node not answering within
             // its bound is not alive.
@@ -126,12 +136,16 @@ namespace Etherna.Beehive.Services.Utilities.Models
                 Status.FailedHeartbeatAttempt([failureReason], heartbeatTimeStamp);
                 if (isFirstHeartbeat || wasAlive)
                     logger.BeeNodeNotAlive(Id, failureReason, failureException);
+                LogIsolationChange(wasIsolated);
                 return false;
             }
             
             /***
              * If here, node is Alive
              ***/
+            Status.SucceededHeartbeatAttempt(heartbeatTimeStamp);
+            if (isFirstHeartbeat || !wasAlive)
+                logger.BeeNodeAlive(Id);
 
             // Verify addresses initialization.
 #pragma warning disable CA1031 // Do not catch general exception types
@@ -151,13 +165,37 @@ namespace Etherna.Beehive.Services.Utilities.Models
                     logger.BeeNodeAddressesUnavailable(Id, e);
                 }
             }
-#pragma warning restore CA1031 // Do not catch general exception types
 
-            Status.SucceededHeartbeatAttempt(heartbeatTimeStamp);
-            if (isFirstHeartbeat || !wasAlive)
-                logger.BeeNodeAlive(Id);
+            // Read the status of the node: its peers and its reachability tell whether it is isolated. A status that
+            // doesn't answer leaves the node alive, but it can't be told in the network: it counts as isolated.
+            try
+            {
+                Status.NetworkStatusRead(await Client.StatusNodeAsync(), minConnectedPeers);
+                wasStatusReadable = true;
+            }
+            catch (Exception e)
+            {
+                if (wasStatusReadable != false) //logged at the first reading that fails, until one answers again
+                    logger.BeeNodeStatusUnavailable(Id, e);
+                wasStatusReadable = false;
+                Status.NetworkStatusUnavailable("its status didn't answer");
+            }
+#pragma warning restore CA1031 // Do not catch general exception types
+            LogIsolationChange(wasIsolated);
 
             return true;
+        }
+
+        // Helpers.
+        private void LogIsolationChange(bool wasIsolated)
+        {
+            if (Status.IsIsolated == wasIsolated)
+                return;
+
+            if (Status.IsIsolated)
+                logger.BeeNodeIsolated(Id, Status.IsolationReason!);
+            else
+                logger.BeeNodeNoLongerIsolated(Id, Status.ConnectedPeers!.Value, Status.IsReachable!.Value);
         }
     }
 }

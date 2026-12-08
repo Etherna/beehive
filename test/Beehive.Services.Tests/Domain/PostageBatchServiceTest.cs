@@ -139,6 +139,52 @@ namespace Etherna.Beehive.Services.Domain
             Assert.Contains(BatchOnNodeAId.ToString(), exception.Message, StringComparison.Ordinal);
         }
 
+        [Theory]
+        [InlineData(false, NodeAId)] //the first node of the round
+        [InlineData(true, NodeBId)] //the next one, when the first is isolated
+        public async Task BuyPostageBatchBuysOnANodeThatIsNotIsolated(bool isNodeAIsolated, string expectedNodeId)
+        {
+            // Setup.
+            if (isNodeAIsolated)
+                NodeNetworkStatuses.Isolate(nodeA.Status);
+            SelectNodesInOrderForBatchCreation();
+            foreach (var clientMock in new[] { nodeAClientMock, nodeBClientMock })
+                clientMock.Setup(c => c.BuyPostageBatchAsync(
+                        It.IsAny<BzzValue>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<bool?>(),
+                        It.IsAny<ulong?>(), It.IsAny<XDaiValue?>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync((BatchOnNodeAId, EthTxHash.Zero));
+            PostageBatchCache? createdCache = null;
+            Mock.Get(dbContextMock.Object.PostageBatchesCache)
+                .Setup(r => r.CreateAsync(It.IsAny<PostageBatchCache>(), It.IsAny<CancellationToken>()))
+                .Callback((PostageBatchCache cache, CancellationToken _) => createdCache = cache)
+                .Returns(Task.CompletedTask);
+
+            // Action.
+            await service.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1000), 20, null, false, null, null);
+
+            // Assert.
+            Assert.Equal(expectedNodeId, createdCache?.OwnerNodeId);
+        }
+
+        [Fact]
+        public async Task BuyPostageBatchRefusesWhenEveryNodeIsIsolated()
+        {
+            // Setup.
+            NodeNetworkStatuses.Isolate(nodeA.Status);
+            NodeNetworkStatuses.Isolate(nodeB.Status);
+            SelectNodesInOrderForBatchCreation();
+
+            // Action.
+            var exception = await Assert.ThrowsAsync<BeeNodeUnavailableException>(() =>
+                service.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1000), 20, null, false, null, null));
+
+            // Assert.
+            Assert.Contains("isolated", exception.Message, StringComparison.Ordinal);
+            nodeAClientMock.Verify(c => c.BuyPostageBatchAsync(
+                It.IsAny<BzzValue>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<bool?>(),
+                It.IsAny<ulong?>(), It.IsAny<XDaiValue?>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+
         [Fact]
         public async Task DilutePostageBatchRefusesBatchWithUnregisteredOwnerNodeAsUnavailable()
         {
@@ -397,6 +443,23 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         // Helpers.
+        /// <summary>
+        /// The live manager selects for the batch creation the first node, in order, that the predicate of the
+        /// purchase accepts, as its round robin does on its first selection
+        /// </summary>
+        private void SelectNodesInOrderForBatchCreation() =>
+            beeNodeLiveManagerMock.Setup(m => m.TrySelectHealthyNodeAsync(
+                    BeeNodeSelectionMode.RoundRobin,
+                    "buyPostageBatch",
+                    It.IsAny<Func<BeeNodeLiveInstance, Task<bool>>?>()))
+                .Returns(async (BeeNodeSelectionMode _, string? _, Func<BeeNodeLiveInstance, Task<bool>>? isValid) =>
+                {
+                    foreach (var node in new[] { nodeA, nodeB })
+                        if (await isValid!(node))
+                            return node;
+                    return null;
+                });
+
         private static void AssertDegradedFromCache(PostageBatchResult details, string expectedError)
         {
             Assert.Null(details.Amount);
