@@ -820,6 +820,34 @@ namespace Etherna.Beehive.Persistence.ModelMaps
                     tests.Add(new DeserializationTestElement<PushingChunkRef>(sourceDocument, expectedNodeMock.Object));
                 }
 
+                // "30e3473f-5d56-4821-9c66-aa8922b46942" - v0.4.12, pushed
+                {
+                    var sourceDocument =
+                        """
+                        {
+                            "_id" : ObjectId("6b1802e0e441ace2eb1c8159"),
+                            "_m" : "30e3473f-5d56-4821-9c66-aa8922b46942",
+                            "CreationDateTime" : ISODate("2026-12-08T13:14:40.120+0000"),
+                            "BatchId" : "c1845f41a7935a0366c6475974f8875ea569ade8aec5d34e856f2c88c0b0695f",
+                            "FailedAttempts" : NumberInt(0),
+                            "HandledDateTime" : ISODate("2026-12-08T13:14:43.310+0000"),
+                            "Hash" : "038f0b1c228f83058bf0fb5cc4b572a01d67c2eb0fd81a197b944970b48d8428",
+                            "PushedDateTime" : ISODate("2026-12-08T13:14:43.452+0000")
+                        }
+                        """;
+
+                    var expectedNodeMock = new Mock<PushingChunkRef>();
+                    expectedNodeMock.Setup(n => n.Id).Returns("6b1802e0e441ace2eb1c8159");
+                    expectedNodeMock.Setup(n => n.CreationDateTime).Returns(new DateTime(2026, 12, 08, 13, 14, 40, 120));
+                    expectedNodeMock.Setup(n => n.BatchId).Returns("c1845f41a7935a0366c6475974f8875ea569ade8aec5d34e856f2c88c0b0695f");
+                    expectedNodeMock.Setup(n => n.FailedAttempts).Returns(0);
+                    expectedNodeMock.Setup(n => n.HandledDateTime).Returns(new DateTime(2026, 12, 08, 13, 14, 43, 310));
+                    expectedNodeMock.Setup(n => n.Hash).Returns("038f0b1c228f83058bf0fb5cc4b572a01d67c2eb0fd81a197b944970b48d8428");
+                    expectedNodeMock.Setup(n => n.PushedDateTime).Returns(new DateTime(2026, 12, 08, 13, 14, 43, 452));
+
+                    tests.Add(new DeserializationTestElement<PushingChunkRef>(sourceDocument, expectedNodeMock.Object));
+                }
+
                 return tests.Select(t => new object[] { t });
             }
         }
@@ -1178,6 +1206,7 @@ namespace Etherna.Beehive.Persistence.ModelMaps
             Assert.Equal(testElement.ExpectedModel.FailedAttempts, result.FailedAttempts);
             Assert.Equal(testElement.ExpectedModel.HandledDateTime, result.HandledDateTime);
             Assert.Equal(testElement.ExpectedModel.Hash, result.Hash);
+            Assert.Equal(testElement.ExpectedModel.PushedDateTime, result.PushedDateTime);
             Assert.NotNull(result.Id);
         }
     }

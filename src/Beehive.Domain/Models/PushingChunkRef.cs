@@ -34,5 +34,12 @@ namespace Etherna.Beehive.Domain.Models
         public virtual int FailedAttempts { get; protected set; }
         public virtual DateTime? HandledDateTime { get; protected set; }
         public virtual SwarmHash Hash { get; protected set; }
+
+        /// <summary>
+        /// When the chunk was pushed to the owner node of its batch: null while it waits to be pushed. A pushed ref is
+        /// kept for a minute, then deleted by the db: until then the chunk goes back to the queue if its node turns
+        /// out isolated, having taken it with no peer to push it to
+        /// </summary>
+        public virtual DateTime? PushedDateTime { get; protected set; }
     }
 }

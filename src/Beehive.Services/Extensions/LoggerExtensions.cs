@@ -22,7 +22,7 @@ namespace Etherna.Beehive.Services.Extensions
 {
     /*
      * Always group similar log delegates by type, always use incremental event ids.
-     * Last event id is: 98
+     * Last event id is: 100
      */
     public static class LoggerExtensions
     {
@@ -534,6 +534,12 @@ namespace Etherna.Beehive.Services.Extensions
                 new EventId(98, nameof(PostageBatchPushesDeferredOnNodeIsolated)),
                 "Pushes of Postage Batch with Id {PostageBatchId} deferred: its owner node {NodeId} is isolated");
 
+        private static readonly Action<ILogger, long, PostageBatchId, string, Exception> _postageBatchPushesRequeuedOnNodeIsolated =
+            LoggerMessage.Define<long, PostageBatchId, string>(
+                LogLevel.Warning,
+                new EventId(99, nameof(PostageBatchPushesRequeuedOnNodeIsolated)),
+                "{ChunksCount} pushed chunks of Postage Batch with Id {PostageBatchId} are back in queue: its owner node {NodeId} is isolated, and took them with no peer to push them to");
+
         //*** ERROR LOGS ***
         private static readonly Action<ILogger, string, string, Exception> _beeNodeIsolated =
             LoggerMessage.Define<string, string>(
@@ -606,6 +612,12 @@ namespace Etherna.Beehive.Services.Extensions
                 LogLevel.Error,
                 new EventId(16, nameof(UnhandledExceptionPushingChunksToNode)),
                 "Unhandled exception pushing chunks to node");
+
+        private static readonly Action<ILogger, Exception> _unhandledExceptionRequeuingPushedChunks =
+            LoggerMessage.Define(
+                LogLevel.Error,
+                new EventId(100, nameof(UnhandledExceptionRequeuingPushedChunks)),
+                "Unhandled exception giving back to the queue the chunks pushed to the isolated nodes: tried again at the next round");
 
         // Methods.
         public static void AbandonedPostageBatchChunks(this ILogger logger, PostageBatchId batchId, long chunksCount) =>
@@ -863,6 +875,9 @@ namespace Etherna.Beehive.Services.Extensions
         public static void PostageBatchPushesDeferredOnNodeNotAlive(this ILogger logger, PostageBatchId batchId, string nodeId) =>
             _postageBatchPushesDeferredOnNodeNotAlive(logger, batchId, nodeId, null!);
 
+        public static void PostageBatchPushesRequeuedOnNodeIsolated(this ILogger logger, long chunksCount, PostageBatchId batchId, string nodeId) =>
+            _postageBatchPushesRequeuedOnNodeIsolated(logger, chunksCount, batchId, nodeId, null!);
+
         public static void PostageBatchToppedUp(this ILogger logger, PostageBatchId batchId, string nodeId, BzzValue amount, EthTxHash txHash) =>
             _postageBatchToppedUp(logger, batchId, nodeId, amount, txHash, null!);
 
@@ -892,6 +907,9 @@ namespace Etherna.Beehive.Services.Extensions
 
         public static void UnhandledExceptionPushingChunksToNode(this ILogger logger, Exception exception) =>
             _unhandledExceptionPushingChunksToNode(logger, exception);
+
+        public static void UnhandledExceptionRequeuingPushedChunks(this ILogger logger, Exception exception) =>
+            _unhandledExceptionRequeuingPushedChunks(logger, exception);
 
         public static void UploadCompleted(this ILogger logger, SwarmReference reference, PostageBatchId batchId, int chunksCount, bool pinned) =>
             _uploadCompleted(logger, reference, batchId, chunksCount, pinned, null!);

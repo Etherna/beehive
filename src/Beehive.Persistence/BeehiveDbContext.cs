@@ -70,7 +70,9 @@ namespace Etherna.Beehive.Persistence
                 [
                     (Builders<PushingChunkRef>.IndexKeys.Ascending(r => r.BatchId), new CreateIndexOptions<PushingChunkRef>()),
                     (Builders<PushingChunkRef>.IndexKeys.Ascending(r => r.FailedAttempts), new CreateIndexOptions<PushingChunkRef>()),
-                    (Builders<PushingChunkRef>.IndexKeys.Ascending(r => r.HandledDateTime), new CreateIndexOptions<PushingChunkRef>())
+                    (Builders<PushingChunkRef>.IndexKeys.Ascending(r => r.HandledDateTime), new CreateIndexOptions<PushingChunkRef>()),
+                    (Builders<PushingChunkRef>.IndexKeys.Ascending(r => r.PushedDateTime), //a pushed ref is deleted a minute after its push: until then it can go back to the queue
+                        new CreateIndexOptions<PushingChunkRef> { ExpireAfter = TimeSpan.FromSeconds(60) })
                 ]
             });
         public IRepository<LegacyChunk, string> Chunks { get; } =
