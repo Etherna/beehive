@@ -60,6 +60,51 @@ namespace Etherna.Beehive.Services.Tasks.Background
 
         // Internal methods.
         /// <summary>
+        /// Give back to the queue the chunks pushed to the nodes now isolated: such a node took them with no peer to
+        /// push them to. A pushed chunk ref is kept for a minute, so the chunks pushed before the heartbeat found the
+        /// node isolated are among them
+        /// </summary>
+        internal async Task RequeueChunksPushedToIsolatedNodesAsync(
+            CancellationToken cancellationToken)
+        {
+            // Nothing to ask the db while every node is in the network.
+            if (!beeNodeLiveManager.AllNodes.Any(n => n.Status.IsIsolated))
+                return;
+
+            // Initialize scope.
+            using var scope = serviceScopeFactory.CreateScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<IBeehiveDbContext>();
+            var postageBatchService = scope.ServiceProvider.GetRequiredService<IPostageBatchService>();
+
+            // Open the ambient context scrinium requires outside a request: the db operations of this round.
+            using var dbExecutionContext = new DbExecutionContextHandler(dbContext);
+
+            // The pushed chunk refs of a batch whose owner node is isolated go back to the queue as they were before
+            // their push, free to be claimed once the node is back in the network. Done at every round while a node
+            // is isolated: a push that raced the isolation is caught by the next one.
+            var pushedBatchIds = await dbContext.ChunkPushQueue.QueryElementsAsync(chunkRefs =>
+                chunkRefs.Where(r => r.PushedDateTime != null)
+                    .Select(r => r.BatchId)
+                    .Distinct()
+                    .ToListAsync(cancellationToken: cancellationToken));
+            foreach (var batchId in pushedBatchIds)
+            {
+                var ownerNode = await postageBatchService.TryGetPostageBatchOwnerNodeAsync(batchId);
+                if (ownerNode?.Status.IsIsolated != true)
+                    continue;
+
+                var result = await dbContext.ChunkPushQueue.UpdateManyAsync(
+                    r => r.BatchId == batchId && r.PushedDateTime != null,
+                    Builders<PushingChunkRef>.Update
+                        .Set(r => r.HandledDateTime, null)
+                        .Set(r => r.PushedDateTime, null),
+                    cancellationToken: cancellationToken);
+                if (result.ModifiedCount > 0)
+                    logger.PostageBatchPushesRequeuedOnNodeIsolated(result.ModifiedCount, batchId, ownerNode.Id);
+            }
+        }
+
+        /// <summary>
         /// Push to its owner node the queued chunks of the first postage batch free to be pushed
         /// </summary>
         /// <returns>False when no chunk waits to be pushed</returns>
@@ -89,6 +134,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 var nextBatchIds = await dbContext.ChunkPushQueue.QueryElementsAsync(chunkRefs =>
                     chunkRefs.Where(r =>
                             !skipBatchIds.Contains(r.BatchId) &&
+                            r.PushedDateTime == null &&
                             (r.HandledDateTime == null || r.HandledDateTime <= retryBefore) &&
                             r.FailedAttempts < MaxFailedAttempts)
                         .OrderBy(r => r.CreationDateTime)
@@ -111,8 +157,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
             await using (lockLease)
             {
                 // Identify the node owner of the postage batch. Without a node able to take them the chunk refs stay
-                // in queue with their attempts, and the batch is tried again later: a node can be away for long. An
-                // isolated node would take them, and keep them in its own store with no peer to push them to.
+                // in queue with their attempts, and the batch is tried again later: a node can be away for long.
                 var ownerNode = await postageBatchService.TryGetPostageBatchOwnerNodeAsync(batchId);
                 if (ownerNode is null)
                 {
@@ -126,22 +171,26 @@ namespace Etherna.Beehive.Services.Tasks.Background
                     deferredBatches[batchId] = DateTime.UtcNow + RetryBatchAfter;
                     return true;
                 }
-                if (ownerNode.Status.IsIsolated)
-                {
-                    logger.PostageBatchPushesDeferredOnNodeIsolated(batchId, ownerNode.Id);
-                    deferredBatches[batchId] = DateTime.UtcNow + RetryBatchAfter;
-                    return true;
-                }
 
                 // Push the chunks enqueued with the postage batch, until one says the batch can't go on.
                 // This helps to reduce the postage batch lookup on the owner node.
                 while (true)
                 {
+                    // An isolated node would take the chunk, and keep it in its own store with no peer to push it to.
+                    // Asked before every chunk: the node can turn isolated while its batch is pushed.
+                    if (ownerNode.Status.IsIsolated)
+                    {
+                        logger.PostageBatchPushesDeferredOnNodeIsolated(batchId, ownerNode.Id);
+                        deferredBatches[batchId] = DateTime.UtcNow + RetryBatchAfter;
+                        return true;
+                    }
+
                     var claimTime = DateTime.UtcNow;
                     var retryBefore = claimTime - retryChunkAfter;
                     var chunkRef = await dbContext.ChunkPushQueue.TryFindOneAndUpdateAsync(
                         new ExpressionFilterDefinition<PushingChunkRef>(r =>
                             r.BatchId == batchId &&
+                            r.PushedDateTime == null &&
                             (r.HandledDateTime == null || r.HandledDateTime <= retryBefore) &&
                             r.FailedAttempts < MaxFailedAttempts),
                         Builders<PushingChunkRef>.Update.Set(r => r.HandledDateTime, claimTime),
@@ -164,6 +213,32 @@ namespace Etherna.Beehive.Services.Tasks.Background
         {
             logger.PushChunksBackgroundServiceStarted();
 
+            // The pushes and the requeues run side by side: a push can hold its cycle for minutes, while the chunks
+            // pushed to a node found isolated have the minute their refs are kept to go back to the queue.
+            await Task.WhenAll(
+                RunPushCyclesAsync(stoppingToken),
+                RunRequeueRoundsAsync(stoppingToken));
+
+            logger.PushChunksBackgroundServiceStopped();
+        }
+
+        // Helpers.
+        private async Task AbandonPostageBatchPushesAsync(
+            PostageBatchId batchId,
+            IBeehiveDbContext dbContext,
+            CancellationToken cancellationToken)
+        {
+            //exhausting their attempts at once leaves the chunk refs in the final state of any failed push
+            var result = await dbContext.ChunkPushQueue.UpdateManyAsync(
+                r => r.BatchId == batchId && r.PushedDateTime == null && r.FailedAttempts < MaxFailedAttempts,
+                Builders<PushingChunkRef>.Update.Set(r => r.FailedAttempts, MaxFailedAttempts),
+                cancellationToken: cancellationToken);
+
+            logger.AbandonedPostageBatchChunks(batchId, result.ModifiedCount);
+        }
+
+        private async Task RunPushCyclesAsync(CancellationToken stoppingToken)
+        {
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
@@ -179,23 +254,25 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 if (!stoppingToken.IsCancellationRequested)
                     await Task.Delay(processInterval, stoppingToken);
             }
-
-            logger.PushChunksBackgroundServiceStopped();
         }
 
-        // Helpers.
-        private async Task AbandonPostageBatchPushesAsync(
-            PostageBatchId batchId,
-            IBeehiveDbContext dbContext,
-            CancellationToken cancellationToken)
+        private async Task RunRequeueRoundsAsync(CancellationToken stoppingToken)
         {
-            //exhausting their attempts at once leaves the chunk refs in the final state of any failed push
-            var result = await dbContext.ChunkPushQueue.UpdateManyAsync(
-                r => r.BatchId == batchId && r.FailedAttempts < MaxFailedAttempts,
-                Builders<PushingChunkRef>.Update.Set(r => r.FailedAttempts, MaxFailedAttempts),
-                cancellationToken: cancellationToken);
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await RequeueChunksPushedToIsolatedNodesAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    logger.UnhandledExceptionRequeuingPushedChunks(ex);
+                }
 
-            logger.AbandonedPostageBatchChunks(batchId, result.ModifiedCount);
+                if (!stoppingToken.IsCancellationRequested)
+                    await Task.Delay(processInterval, stoppingToken);
+            }
         }
 
         /// <returns>False when the postage batch can't be pushed further in this cycle</returns>
@@ -247,8 +324,14 @@ namespace Etherna.Beehive.Services.Tasks.Background
                     return false;
                 }
 
-                // Dequeue chunk ref.
-                await dbContext.ChunkPushQueue.DeleteAsync(chunkRef, cancellationToken: cancellationToken);
+                // The chunk ref leaves the queue as pushed. It is kept for a minute, then deleted by the db: until then
+                // it goes back to the queue if the node turns out isolated.
+                await dbContext.ChunkPushQueue.TryFindOneAndSetFieldAsync(
+                    new ExpressionFilterDefinition<PushingChunkRef>(r => r.Id == chunkRef.Id),
+                    r => r.PushedDateTime,
+                    DateTime.UtcNow,
+                    new FindOneAndUpdateOptions<PushingChunkRef>(),
+                    cancellationToken);
 
                 return true;
             }
