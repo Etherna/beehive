@@ -22,7 +22,7 @@ namespace Etherna.Beehive.Services.Extensions
 {
     /*
      * Always group similar log delegates by type, always use incremental event ids.
-     * Last event id is: 100
+     * Last event id is: 101
      */
     public static class LoggerExtensions
     {
@@ -534,6 +534,12 @@ namespace Etherna.Beehive.Services.Extensions
                 new EventId(98, nameof(PostageBatchPushesDeferredOnNodeIsolated)),
                 "Pushes of Postage Batch with Id {PostageBatchId} deferred: its owner node {NodeId} is isolated");
 
+        private static readonly Action<ILogger, PostageBatchId, Exception> _postageBatchPushesReadOneByOne =
+            LoggerMessage.Define<PostageBatchId>(
+                LogLevel.Warning,
+                new EventId(101, nameof(PostageBatchPushesReadOneByOne)),
+                "The chunks to push of Postage Batch with Id {PostageBatchId} could not be read with one query: each one is read alone");
+
         private static readonly Action<ILogger, long, PostageBatchId, string, Exception> _postageBatchPushesRequeuedOnNodeIsolated =
             LoggerMessage.Define<long, PostageBatchId, string>(
                 LogLevel.Warning,
@@ -874,6 +880,9 @@ namespace Etherna.Beehive.Services.Extensions
 
         public static void PostageBatchPushesDeferredOnNodeNotAlive(this ILogger logger, PostageBatchId batchId, string nodeId) =>
             _postageBatchPushesDeferredOnNodeNotAlive(logger, batchId, nodeId, null!);
+
+        public static void PostageBatchPushesReadOneByOne(this ILogger logger, PostageBatchId batchId, Exception exception) =>
+            _postageBatchPushesReadOneByOne(logger, batchId, exception);
 
         public static void PostageBatchPushesRequeuedOnNodeIsolated(this ILogger logger, long chunksCount, PostageBatchId batchId, string nodeId) =>
             _postageBatchPushesRequeuedOnNodeIsolated(logger, chunksCount, batchId, nodeId, null!);

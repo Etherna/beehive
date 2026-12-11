@@ -68,7 +68,12 @@ namespace Etherna.Beehive.Persistence
             {
                 IndexBuilders =
                 [
-                    (Builders<PushingChunkRef>.IndexKeys.Ascending(r => r.BatchId), new CreateIndexOptions<PushingChunkRef>()),
+                    //the waiting refs of a batch by age: a claim reads the ones it takes, not the queue of the batch
+                    (Builders<PushingChunkRef>.IndexKeys
+                            .Ascending(r => r.BatchId)
+                            .Ascending(r => r.PushedDateTime)
+                            .Ascending(r => r.CreationDateTime),
+                        new CreateIndexOptions<PushingChunkRef>()),
                     (Builders<PushingChunkRef>.IndexKeys.Ascending(r => r.FailedAttempts), new CreateIndexOptions<PushingChunkRef>()),
                     (Builders<PushingChunkRef>.IndexKeys.Ascending(r => r.HandledDateTime), new CreateIndexOptions<PushingChunkRef>()),
                     (Builders<PushingChunkRef>.IndexKeys.Ascending(r => r.PushedDateTime), //a pushed ref is deleted a minute after its push: until then it can go back to the queue

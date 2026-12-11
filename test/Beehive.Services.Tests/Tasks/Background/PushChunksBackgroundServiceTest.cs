@@ -16,6 +16,7 @@ using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services.Domain;
 using Etherna.Beehive.Services.Helpers;
+using Etherna.Beehive.Services.Options;
 using Etherna.Beehive.Services.Utilities;
 using Etherna.Beehive.Services.Utilities.Models;
 using Etherna.MongoDB.Driver;
@@ -29,6 +30,7 @@ using Etherna.SwarmSdk.Hashing.Signer;
 using Etherna.SwarmSdk.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Moq;
 using System;
 using System.Collections.Generic;
@@ -58,65 +60,37 @@ namespace Etherna.Beehive.Services.Tasks.Background
         private readonly FakeBeeNode nodeA = new("nodeA", "aa00000000000000000000000000000000000000000000000000000000000000");
         private readonly FakeBeeNode nodeB = new("nodeB", "bb00000000000000000000000000000000000000000000000000000000000000");
         private Action? onPush; //run by a node as a push reaches it
+        private Func<Task>? onPushAsync; //awaited by a node before it answers a push
+        private Action? onQueueUpdate; //run before the queue applies an update
         private readonly Dictionary<PostageBatchId, BeeNodeLiveInstance> ownerNodes = [];
         private readonly List<SwarmHash> pushedHashes = [];
         private readonly Dictionary<string, Exception> pushFailures = []; //by node id, thrown for every chunk
         private readonly Dictionary<SwarmHash, Exception> pushFailuresByChunk = [];
         private readonly List<PushingChunkRef> queue = [];
+        private readonly Mock<IRepository<PushingChunkRef, string>> queueMock = new();
         private readonly Mock<IServiceScopeFactory> scopeFactoryMock = new();
         private readonly PushChunksBackgroundService service;
 
         // Constructor.
         public PushChunksBackgroundServiceTest()
         {
-            // The queue: the searches run over the list, the find-and-update claims a chunk ref (the call with a
-            // sort) or charges it a failed attempt, the find-and-set marks it pushed, the bulk update gives back to
-            // the queue the pushed refs it matches, or abandons the waiting ones.
-            var queueMock = new Mock<IRepository<PushingChunkRef, string>>();
+            // The queue: the searches run over the list, and an update changes the chunk refs its filter matches as
+            // the db would.
             queueMock.Setup(r => r.QueryElementsAsync(
                     It.IsAny<Func<IQueryable<PushingChunkRef>, Task<List<PostageBatchId>>>>(),
                     null))
                 .Returns((Func<IQueryable<PushingChunkRef>, Task<List<PostageBatchId>>> query, AggregateOptions? _) =>
                     query(InMemoryQueryable.Of(queue)));
-            queueMock.Setup(r => r.TryFindOneAndUpdateAsync(
-                    It.IsAny<FilterDefinition<PushingChunkRef>>(),
-                    It.IsAny<UpdateDefinition<PushingChunkRef>>(),
-                    It.IsAny<FindOneAndUpdateOptions<PushingChunkRef>>(),
-                    It.IsAny<CancellationToken>()))
-                .Returns((
-                    FilterDefinition<PushingChunkRef> filter,
-                    UpdateDefinition<PushingChunkRef> _,
-                    FindOneAndUpdateOptions<PushingChunkRef> options,
-                    CancellationToken _) =>
-                {
-                    var chunkRef = queue
-                        .Where(((ExpressionFilterDefinition<PushingChunkRef>)filter).Expression.Compile())
-                        .OrderBy(r => r.CreationDateTime)
-                        .FirstOrDefault();
-                    if (chunkRef is not null && options.Sort is not null)
-                        ReflectionHelper.SetValue(chunkRef, r => r.HandledDateTime, DateTime.UtcNow);
-                    else if (chunkRef is not null)
-                        ReflectionHelper.SetValue(chunkRef, r => r.FailedAttempts, chunkRef.FailedAttempts + 1);
-                    return Task.FromResult(chunkRef);
-                });
-            queueMock.Setup(r => r.TryFindOneAndSetFieldAsync(
-                    It.IsAny<FilterDefinition<PushingChunkRef>>(),
-                    It.IsAny<Expression<Func<PushingChunkRef, DateTime?>>>(),
-                    It.IsAny<DateTime?>(),
-                    It.IsAny<FindOneAndUpdateOptions<PushingChunkRef>>(),
-                    It.IsAny<CancellationToken>()))
-                .Returns((
-                    FilterDefinition<PushingChunkRef> filter,
-                    Expression<Func<PushingChunkRef, DateTime?>> field,
-                    DateTime? value,
-                    FindOneAndUpdateOptions<PushingChunkRef> _,
-                    CancellationToken _) =>
-                {
-                    var chunkRef = queue.FirstOrDefault(((ExpressionFilterDefinition<PushingChunkRef>)filter).Expression.Compile());
-                    if (chunkRef is not null)
-                        ReflectionHelper.SetValue(chunkRef, field, value);
-                    return Task.FromResult(chunkRef);
-                });
+            queueMock.Setup(r => r.QueryElementsAsync(
+                    It.IsAny<Func<IQueryable<PushingChunkRef>, Task<List<PushingChunkRef>>>>(),
+                    null))
+                .Returns((Func<IQueryable<PushingChunkRef>, Task<List<PushingChunkRef>>> query, AggregateOptions? _) =>
+                    query(InMemoryQueryable.Of(queue)));
+            queueMock.Setup(r => r.QueryElementsAsync(
+                    It.IsAny<Func<IQueryable<PushingChunkRef>, Task<List<string>>>>(),
+                    null))
+                .Returns((Func<IQueryable<PushingChunkRef>, Task<List<string>>> query, AggregateOptions? _) =>
+                    query(InMemoryQueryable.Of(queue)));
             queueMock.Setup(r => r.UpdateManyAsync(
                     It.IsAny<Expression<Func<PushingChunkRef, bool>>>(),
                     It.IsAny<UpdateDefinition<PushingChunkRef>>(),
@@ -124,26 +98,20 @@ namespace Etherna.Beehive.Services.Tasks.Background
                     It.IsAny<CancellationToken>()))
                 .Returns((
                     Expression<Func<PushingChunkRef, bool>> filter,
-                    UpdateDefinition<PushingChunkRef> _,
+                    UpdateDefinition<PushingChunkRef> update,
                     UpdateOptions? _,
-                    CancellationToken _) =>
+                    CancellationToken cancellationToken) =>
                 {
-                    //the bulk updates of the queue: the requeue, of pushed refs only, and the abandon of a batch
+                    cancellationToken.ThrowIfCancellationRequested(); //as the driver, whose operation is cancelled
+                    onQueueUpdate?.Invoke();
                     var matched = queue.Where(filter.Compile()).ToArray();
-                    var isRequeue = matched.Length > 0 && matched.All(r => r.PushedDateTime is not null);
-                    foreach (var chunkRef in matched)
-                        if (isRequeue)
-                        {
-                            ReflectionHelper.SetValue(chunkRef, r => r.HandledDateTime, null);
-                            ReflectionHelper.SetValue(chunkRef, r => r.PushedDateTime, null);
-                        }
-                        else
-                            ReflectionHelper.SetValue(chunkRef, r => r.FailedAttempts, 100);
+                    InMemoryUpdate.Apply(update, matched);
                     return Task.FromResult<UpdateResult>(new UpdateResult.Acknowledged(matched.Length, matched.Length, null));
                 });
             db.DbContextMock.Setup(c => c.ChunkPushQueue).Returns(queueMock.Object);
 
-            // The nodes: each takes a chunk, or throws the failure a test gave it.
+            // The nodes: each takes a chunk, or throws the failure a test gave it. More than one push can reach a node
+            // at the same time.
             foreach (var node in new[] { nodeA, nodeB })
                 node.ClientMock.Setup(c => c.UploadChunkAsync(
                         It.IsAny<SwarmCac>(),
@@ -151,15 +119,18 @@ namespace Etherna.Beehive.Services.Tasks.Background
                         It.IsAny<TagId?>(),
                         It.IsAny<PostageStamp?>(),
                         It.IsAny<CancellationToken>()))
-                    .Returns((SwarmCac chunk, PostageBatchId? _, TagId? _, PostageStamp? _, CancellationToken _) =>
+                    .Returns(async (SwarmCac chunk, PostageBatchId? _, TagId? _, PostageStamp? _, CancellationToken _) =>
                     {
                         onPush?.Invoke();
+                        if (onPushAsync is not null)
+                            await onPushAsync();
                         if (pushFailures.TryGetValue(node.Instance.Id, out var nodeFailure))
-                            return Task.FromException<SwarmHash>(nodeFailure);
+                            throw nodeFailure;
                         if (pushFailuresByChunk.TryGetValue(chunk.Hash, out var chunkFailure))
-                            return Task.FromException<SwarmHash>(chunkFailure);
-                        pushedHashes.Add(chunk.Hash);
-                        return Task.FromResult(chunk.Hash);
+                            throw chunkFailure;
+                        lock (pushedHashes)
+                            pushedHashes.Add(chunk.Hash);
+                        return chunk.Hash;
                     });
             nodeA.ClientMock.Setup(c => c.UploadSocAsync(
                     It.IsAny<SwarmSoc>(),
@@ -171,7 +142,8 @@ namespace Etherna.Beehive.Services.Tasks.Background
                     It.IsAny<CancellationToken>()))
                 .Returns((SwarmSoc soc, PostageBatchId? _, PostageStamp? _, TagId? _, bool _, bool? _, CancellationToken _) =>
                 {
-                    pushedHashes.Add(soc.Hash);
+                    lock (pushedHashes)
+                        pushedHashes.Add(soc.Hash);
                     return Task.FromResult(soc.Hash);
                 });
             ownerNodes[BatchA] = nodeA.Instance;
@@ -193,11 +165,9 @@ namespace Etherna.Beehive.Services.Tasks.Background
             scopeMock.Setup(s => s.ServiceProvider).Returns(serviceProviderMock.Object);
             scopeFactoryMock.Setup(f => f.CreateScope()).Returns(scopeMock.Object);
 
-            service = new PushChunksBackgroundService(
-                beeNodeLiveManagerMock.Object,
-                logger,
-                new Mock<ISerializerModifierAccessor>().Object,
-                scopeFactoryMock.Object);
+            // One push at a time, so the pushes of a batch are read in queue order: the tests of the pushes at the same
+            // time build their own service.
+            service = NewService(parallelism: 1);
         }
 
         // Dispose.
@@ -273,17 +243,54 @@ namespace Etherna.Beehive.Services.Tasks.Background
 
             await service.RequeueChunksPushedToIsolatedNodesAsync(CancellationToken.None);
             var waitingWhileIsolated = Waiting;
+            var claimsWhileIsolated = Waiting.Select(r => r.HandledDateTime).ToArray();
             nodeA.Instance.Status.NetworkStatusRead(NodeNetworkStatuses.New(100, true), NodeNetworkStatuses.MinConnectedPeers); //back in the network
             while (await service.TryProcessWorkAsync(CancellationToken.None)) { }
 
             Assert.Equal([first, second, late], waitingWhileIsolated);
             Assert.All(waitingWhileIsolated, r => Assert.Equal(0, r.FailedAttempts));
+            Assert.All(claimsWhileIsolated, c => Assert.Null(c)); //free to be claimed at once, when the node is back
             Assert.NotNull(other.PushedDateTime); //its node is in the network: it delivered the chunk
             var requeued = Assert.Single(logger.Events, e => e.EventName == "PostageBatchPushesRequeuedOnNodeIsolated");
             Assert.Equal(LogLevel.Warning, requeued.Level);
             Assert.Contains("2 pushed chunks", requeued.Message, StringComparison.Ordinal);
             Assert.Equal([first.Hash, second.Hash, other.Hash, first.Hash, second.Hash, late.Hash], pushedHashes); //pushed again
             Assert.Empty(Waiting);
+        }
+
+        [Fact]
+        public async Task DefersABatchWhoseNodeFailsThePushesMadeAtTheSameTimeLoggingItOnce()
+        {
+            const int Parallelism = 3;
+            var chunkRefs = Enumerable.Range(1, Parallelism + 2).Select(seed => Enqueue(BatchA, (byte)seed)).ToArray();
+            using var parallelService = NewService(Parallelism);
+            var heldPushes = new HeldPushes(Parallelism);
+            onPushAsync = async () =>
+            {
+                //the node fails the pushes it holds, then it is back
+                await heldPushes.HoldAsync();
+                onPush = () => pushFailures.Remove(nodeA.Instance.Id);
+            };
+            pushFailures[nodeA.Instance.Id] = new HttpRequestException("Connection refused");
+
+            var work = parallelService.TryProcessWorkAsync(TestContext.Current.CancellationToken);
+            var areAllHeld = await heldPushes.WaitAllHeldAsync(TestContext.Current.CancellationToken);
+            heldPushes.Release(); //the node fails them all together
+            await work;
+
+            Assert.True(areAllHeld);
+            Assert.Empty(pushedHashes);
+            Assert.Single(logger.Events, e =>
+                e.Level == LogLevel.Warning && e.EventName == "PostageBatchPushesDeferredOnNodeFailure");
+            nodeA.ClientMock.Verify(c => c.UploadChunkAsync(
+                It.IsAny<SwarmCac>(),
+                It.IsAny<PostageBatchId?>(),
+                It.IsAny<TagId?>(),
+                It.IsAny<PostageStamp?>(),
+                It.IsAny<CancellationToken>()), Times.Exactly(Parallelism)); //the chunks not pushed yet are left
+            Assert.Equal(chunkRefs, Waiting);
+            Assert.All(Waiting, r => Assert.Equal(0, r.FailedAttempts));
+            Assert.All(Waiting, r => Assert.Null(r.HandledDateTime));
         }
 
         [Theory]
@@ -298,6 +305,12 @@ namespace Etherna.Beehive.Services.Tasks.Background
             pushFailures[nodeA.Instance.Id] = nodeStatusCode is null
                 ? new HttpRequestException("Connection refused")
                 : ApiException(nodeStatusCode.Value);
+            onPushAsync = () =>
+            {
+                //the node fails one push, then it is back
+                onPush = () => pushFailures.Remove(nodeA.Instance.Id);
+                return Task.CompletedTask;
+            };
 
             // The batch of the failing node comes first, and stops at its first chunk.
             Assert.True(await service.TryProcessWorkAsync(CancellationToken.None));
@@ -311,7 +324,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
             Assert.Equal([other.Hash], pushedHashes);
             Assert.Equal([first, second], Waiting);
             Assert.All(Waiting, r => Assert.Equal(0, r.FailedAttempts));
-            Assert.Null(second.HandledDateTime); //never claimed: the batch is not tried again before its time
+            Assert.All(Waiting, r => Assert.Null(r.HandledDateTime)); //back as they were: free to be claimed at once
             nodeA.ClientMock.Verify(c => c.UploadChunkAsync(
                 It.IsAny<SwarmCac>(),
                 It.IsAny<PostageBatchId?>(),
@@ -334,22 +347,6 @@ namespace Etherna.Beehive.Services.Tasks.Background
             Assert.False(await service.TryProcessWorkAsync(CancellationToken.None));
 
             Assert.Equal([waiting.Hash], pushedHashes);
-        }
-
-        [Fact]
-        public async Task LeavesAChunkWhosePushIsCancelledUnchargedAndLetsTheCancellationOut()
-        {
-            var cancelled = Enqueue(BatchA, 1);
-            using var cancellation = new CancellationTokenSource();
-            onPush = cancellation.Cancel; //a shutdown while the node is answering
-            pushFailures[nodeA.Instance.Id] = new OperationCanceledException(cancellation.Token);
-
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.TryProcessWorkAsync(cancellation.Token));
-
-            Assert.Equal([cancelled], Waiting);
-            Assert.Equal(0, cancelled.FailedAttempts);
-            Assert.DoesNotContain(logger.Events, e =>
-                e.EventName is "FailedToPushChunk" or "PostageBatchPushesDeferredOnNodeFailure");
         }
 
         [Fact]
@@ -379,6 +376,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
             using var quickService = new PushChunksBackgroundService(
                 new Mock<IBeeNodeLiveManager>().Object,
                 logger,
+                new OptionsWrapper<PushChunksOptions>(new PushChunksOptions()),
                 new Mock<ISerializerModifierAccessor>().Object,
                 scopeFactoryMock.Object)
             {
@@ -388,6 +386,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
             Assert.True(await quickService.TryProcessWorkAsync(CancellationToken.None)); //deferred
             var queueWhileIsolated = queue.ToArray();
             var (failedAttemptsWhileIsolated, handledDateTimeWhileIsolated) = (waiting.FailedAttempts, waiting.HandledDateTime);
+            var queueUpdatesWhileIsolated = queueMock.Invocations.Count(i => i.Method.Name == nameof(IRepository<,>.UpdateManyAsync));
             var nodeCallsWhileIsolated = nodeA.ClientMock.Invocations.Count;
             nodeA.Instance.Status.NetworkStatusRead(NodeNetworkStatuses.New(100, true), NodeNetworkStatuses.MinConnectedPeers); //back in the network
             Assert.True(await quickService.TryProcessWorkAsync(CancellationToken.None));
@@ -395,6 +394,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
             Assert.Equal([waiting], queueWhileIsolated);
             Assert.Equal(0, failedAttemptsWhileIsolated);
             Assert.Null(handledDateTimeWhileIsolated);
+            Assert.Equal(0, queueUpdatesWhileIsolated); //never claimed
             Assert.Equal(0, nodeCallsWhileIsolated);
             Assert.Single(logger.Events, e =>
                 e.Level == LogLevel.Warning && e.EventName == "PostageBatchPushesDeferredOnNodeIsolated");
@@ -415,6 +415,30 @@ namespace Etherna.Beehive.Services.Tasks.Background
             Assert.Equal(0, waiting.FailedAttempts);
             Assert.Null(waiting.HandledDateTime);
             Assert.Empty(nodeA.ClientMock.Invocations);
+        }
+
+        [Fact]
+        public async Task LeavesToAnotherPusherTheChunkRefsItTookMeanwhile()
+        {
+            var first = Enqueue(BatchA, 1);
+            var claimed = Enqueue(BatchA, 2);
+            var pushed = Enqueue(BatchA, 3, handledDateTime: DateTime.UtcNow.AddSeconds(-90)); //its claim is past the retry time
+            var last = Enqueue(BatchA, 4);
+            var otherClaimTime = DateTime.UtcNow.AddSeconds(-1);
+            onQueueUpdate = () =>
+            {
+                //a pusher that lost the lock of the batch claims a chunk ref, and records the push of another one,
+                //between the search and the claim
+                onQueueUpdate = null;
+                ReflectionHelper.SetValue(claimed, r => r.HandledDateTime, otherClaimTime);
+                ReflectionHelper.SetValue(pushed, r => r.PushedDateTime, DateTime.UtcNow);
+            };
+
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None));
+
+            Assert.Equal([first.Hash, last.Hash], pushedHashes);
+            Assert.Equal([claimed], Waiting);
+            Assert.Equal(otherClaimTime, claimed.HandledDateTime); //its claim stands
         }
 
         [Fact]
@@ -482,6 +506,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
             using var quickService = new PushChunksBackgroundService(
                 new Mock<IBeeNodeLiveManager>().Object,
                 logger,
+                new OptionsWrapper<PushChunksOptions>(new PushChunksOptions()),
                 new Mock<ISerializerModifierAccessor>().Object,
                 scopeFactoryMock.Object)
             {
@@ -532,6 +557,84 @@ namespace Etherna.Beehive.Services.Tasks.Background
         }
 
         [Fact]
+        public async Task PushesTheChunksOfAClaimAtTheSameTimeUpToTheParallelism()
+        {
+            const int Parallelism = 3;
+            const int ClaimSize = Parallelism * PushChunksBackgroundService.ClaimedChunksPerParallelPush;
+            var chunkRefs = Enumerable.Range(1, ClaimSize + 5).Select(seed => Enqueue(BatchA, (byte)seed)).ToArray();
+            using var parallelService = NewService(Parallelism);
+            var heldPushes = new HeldPushes(Parallelism);
+            onPushAsync = heldPushes.HoldAsync;
+
+            var work = parallelService.TryProcessWorkAsync(TestContext.Current.CancellationToken);
+            var areAllHeld = await heldPushes.WaitAllHeldAsync(TestContext.Current.CancellationToken);
+            var claimedWhileHeld = queue.Where(r => r.HandledDateTime is not null).ToArray();
+            heldPushes.Release();
+            await work;
+
+            Assert.True(areAllHeld); //as many pushes at the same time as the parallelism
+            Assert.Equal(Parallelism, heldPushes.MaxHeld); //and never more
+            Assert.Equal(chunkRefs[..ClaimSize], claimedWhileHeld); //a claim at a time, of the oldest chunk refs
+            Assert.Equal(chunkRefs.Length, pushedHashes.Count);
+            Assert.Equal(chunkRefs.Select(r => r.Hash).ToHashSet(), pushedHashes.ToHashSet()); //every chunk, once
+            Assert.Empty(Waiting);
+        }
+
+        [Fact]
+        public async Task RecordsThePushedChunksAndFreesTheOthersWhenItsCycleIsCancelled()
+        {
+            var pushedBefore = Enqueue(BatchA, 1);
+            var cancelled = Enqueue(BatchA, 2);
+            var notPushedYet = Enqueue(BatchA, 3);
+            using var cancellation = new CancellationTokenSource();
+            pushFailuresByChunk[cancelled.Hash] = new OperationCanceledException(cancellation.Token);
+            onPush = () =>
+            {
+                //a shutdown while the node is answering the second push
+                if (pushedHashes.Count == 1)
+                    cancellation.Cancel();
+            };
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.TryProcessWorkAsync(cancellation.Token));
+
+            Assert.Equal([pushedBefore.Hash], pushedHashes);
+            Assert.NotNull(pushedBefore.PushedDateTime); //the node took it: recorded, also by a cancelled cycle
+            Assert.Equal([cancelled, notPushedYet], Waiting);
+            Assert.All(Waiting, r => Assert.Equal(0, r.FailedAttempts));
+            Assert.All(Waiting, r => Assert.Null(r.HandledDateTime)); //free to be claimed at once, by the next cycle
+            Assert.DoesNotContain(logger.Events, e =>
+                e.EventName is "FailedToPushChunk" or "PostageBatchPushesDeferredOnNodeFailure");
+        }
+
+        [Fact]
+        public async Task ReadsEachChunkAloneWhenTheChunksOfAClaimCannotBeReadTogether()
+        {
+            var first = Enqueue(BatchA, 1);
+            var corrupt = Enqueue(BatchA, 2);
+            var third = Enqueue(BatchA, 3);
+            db.SwarmChunks.RemoveAll(c => c.Id == corrupt.Hash);
+            db.AddChunk(new Chunk(corrupt.Hash, new byte[42], true)); //a single owner chunk, by a payload that is not one
+
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None));
+
+            Assert.Equal([first.Hash, third.Hash], pushedHashes);
+            Assert.Equal([corrupt], Waiting);
+            Assert.Equal(1, corrupt.FailedAttempts);
+            Assert.Single(logger.Events, e =>
+                e.Level == LogLevel.Warning && e.EventName == "PostageBatchPushesReadOneByOne");
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
+        public void RefusesAParallelismBelowOne(int parallelism)
+        {
+            var exception = Assert.Throws<ArgumentOutOfRangeException>(() => NewService(parallelism).Dispose());
+
+            Assert.Contains("PushChunks:Parallelism", exception.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public async Task StopsPushingABatchWhoseNodeTurnsIsolated()
         {
             var taken = Enqueue(BatchA, 1);
@@ -548,6 +651,25 @@ namespace Etherna.Beehive.Services.Tasks.Background
             Assert.All(Waiting, r => Assert.Null(r.HandledDateTime));
             Assert.Single(logger.Events, e =>
                 e.Level == LogLevel.Warning && e.EventName == "PostageBatchPushesDeferredOnNodeIsolated");
+        }
+
+        [Fact]
+        public async Task WorksAClaimWithTheSameDbOperationsWhateverItsChunks()
+        {
+            // A cycle on a batch of one chunk.
+            Enqueue(BatchA, 1);
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None));
+            var dbOperationsOfOneChunk = queueMock.Invocations.Count + db.SwarmChunksMock.Invocations.Count;
+            queueMock.Invocations.Clear();
+            db.SwarmChunksMock.Invocations.Clear();
+
+            // A cycle on a batch of as many chunks as a claim takes.
+            for (var seed = 2; seed < 2 + PushChunksBackgroundService.ClaimedChunksPerParallelPush; seed++)
+                Enqueue(BatchB, (byte)seed);
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None));
+
+            Assert.Equal(1 + PushChunksBackgroundService.ClaimedChunksPerParallelPush, pushedHashes.Count);
+            Assert.Equal(dbOperationsOfOneChunk, queueMock.Invocations.Count + db.SwarmChunksMock.Invocations.Count);
         }
 
         // Helpers.
@@ -582,6 +704,56 @@ namespace Etherna.Beehive.Services.Tasks.Background
             queue.Add(chunkRef);
 
             return chunkRef;
+        }
+
+        /// <summary>
+        /// A service pushing as many chunks at the same time as given
+        /// </summary>
+        private PushChunksBackgroundService NewService(int parallelism) =>
+            new(
+                beeNodeLiveManagerMock.Object,
+                logger,
+                new OptionsWrapper<PushChunksOptions>(new PushChunksOptions { Parallelism = parallelism }),
+                new Mock<ISerializerModifierAccessor>().Object,
+                scopeFactoryMock.Object);
+
+        // Classes.
+        /// <summary>
+        /// The pushes a node holds without answering, until they are released: it tells when as many as expected are
+        /// held at the same time, and the most that ever were
+        /// </summary>
+        private sealed class HeldPushes(int expected)
+        {
+            // Fields.
+            private readonly TaskCompletionSource allHeld = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private int held;
+            private readonly TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            // Properties.
+            public int MaxHeld { get; private set; }
+
+            // Methods.
+            public async Task HoldAsync()
+            {
+                lock (allHeld)
+                {
+                    held++;
+                    MaxHeld = Math.Max(MaxHeld, held);
+                    if (held == expected)
+                        allHeld.TrySetResult();
+                }
+
+                await released.Task;
+
+                lock (allHeld)
+                    held--;
+            }
+
+            public void Release() => released.TrySetResult();
+
+            /// <returns>False when the expected pushes are not held at the same time within a bound no working service gets near</returns>
+            public async Task<bool> WaitAllHeldAsync(CancellationToken cancellationToken) =>
+                await Task.WhenAny(allHeld.Task, Task.Delay(TimeSpan.FromSeconds(10), cancellationToken)) == allHeld.Task;
         }
     }
 }

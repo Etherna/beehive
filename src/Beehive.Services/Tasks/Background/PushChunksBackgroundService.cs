@@ -16,6 +16,7 @@ using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services.Domain;
 using Etherna.Beehive.Services.Extensions;
+using Etherna.Beehive.Services.Options;
 using Etherna.Beehive.Services.Utilities;
 using Etherna.Beehive.Services.Utilities.Models;
 using Etherna.MongoDB.Driver;
@@ -27,7 +28,9 @@ using Etherna.SwarmSdk.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -40,15 +43,27 @@ namespace Etherna.Beehive.Services.Tasks.Background
     public class PushChunksBackgroundService(
         IBeeNodeLiveManager beeNodeLiveManager,
         ILogger<PushChunksBackgroundService> logger,
+        IOptions<PushChunksOptions> options,
         ISerializerModifierAccessor serializerModifierAccessor,
         IServiceScopeFactory serviceScopeFactory)
         : BackgroundService
     {
         // Consts.
+        /// <summary>
+        /// The chunk refs of a claim, for each chunk pushed at the same time: a claim feeds ten rounds of pushes,
+        /// so the pushes that end it, fewer and fewer at the same time, weigh little on the whole
+        /// </summary>
+        internal const int ClaimedChunksPerParallelPush = 10;
         private const int MaxFailedAttempts = 100;
         
         // Fields.
         private readonly Dictionary<PostageBatchId, DateTime> deferredBatches = []; //with the time each can be tried again
+        private readonly int parallelism = options.Value.Parallelism >= 1 ?
+            options.Value.Parallelism :
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                options.Value.Parallelism,
+                $"{PushChunksOptions.ConfigPosition}:{nameof(PushChunksOptions.Parallelism)} must be at least 1");
         private readonly TimeSpan processInterval = TimeSpan.FromSeconds(5);
         private readonly TimeSpan retryChunkAfter = TimeSpan.FromSeconds(60);
 
@@ -172,39 +187,11 @@ namespace Etherna.Beehive.Services.Tasks.Background
                     return true;
                 }
 
-                // Push the chunks enqueued with the postage batch, until one says the batch can't go on.
-                // This helps to reduce the postage batch lookup on the owner node.
-                while (true)
-                {
-                    // An isolated node would take the chunk, and keep it in its own store with no peer to push it to.
-                    // Asked before every chunk: the node can turn isolated while its batch is pushed.
-                    if (ownerNode.Status.IsIsolated)
-                    {
-                        logger.PostageBatchPushesDeferredOnNodeIsolated(batchId, ownerNode.Id);
-                        deferredBatches[batchId] = DateTime.UtcNow + RetryBatchAfter;
-                        return true;
-                    }
+                // Push the chunks enqueued with the postage batch, a claim after the other, until one says the batch
+                // can't go on. This helps to reduce the postage batch lookup on the owner node.
+                while (await TryPushNextChunksAsync(batchId, chunkStore, dbContext, ownerNode, cancellationToken)) { }
 
-                    var claimTime = DateTime.UtcNow;
-                    var retryBefore = claimTime - retryChunkAfter;
-                    var chunkRef = await dbContext.ChunkPushQueue.TryFindOneAndUpdateAsync(
-                        new ExpressionFilterDefinition<PushingChunkRef>(r =>
-                            r.BatchId == batchId &&
-                            r.PushedDateTime == null &&
-                            (r.HandledDateTime == null || r.HandledDateTime <= retryBefore) &&
-                            r.FailedAttempts < MaxFailedAttempts),
-                        Builders<PushingChunkRef>.Update.Set(r => r.HandledDateTime, claimTime),
-                        new FindOneAndUpdateOptions<PushingChunkRef>
-                        {
-                            Sort = Builders<PushingChunkRef>.Sort.Ascending(r => r.CreationDateTime)
-                        },
-                        cancellationToken);
-                    if (chunkRef is null)
-                        return true;
-
-                    if (!await TryPushChunkAsync(chunkStore, chunkRef, dbContext, ownerNode, cancellationToken))
-                        return true;
-                }
+                return true;
             }
         }
 
@@ -223,20 +210,6 @@ namespace Etherna.Beehive.Services.Tasks.Background
         }
 
         // Helpers.
-        private async Task AbandonPostageBatchPushesAsync(
-            PostageBatchId batchId,
-            IBeehiveDbContext dbContext,
-            CancellationToken cancellationToken)
-        {
-            //exhausting their attempts at once leaves the chunk refs in the final state of any failed push
-            var result = await dbContext.ChunkPushQueue.UpdateManyAsync(
-                r => r.BatchId == batchId && r.PushedDateTime == null && r.FailedAttempts < MaxFailedAttempts,
-                Builders<PushingChunkRef>.Update.Set(r => r.FailedAttempts, MaxFailedAttempts),
-                cancellationToken: cancellationToken);
-
-            logger.AbandonedPostageBatchChunks(batchId, result.ModifiedCount);
-        }
-
         private async Task RunPushCyclesAsync(CancellationToken stoppingToken)
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -275,91 +248,235 @@ namespace Etherna.Beehive.Services.Tasks.Background
             }
         }
 
-        /// <returns>False when the postage batch can't be pushed further in this cycle</returns>
-        private async Task<bool> TryPushChunkAsync(
+        /// <summary>
+        /// Claim the next queued chunks of a postage batch and push them to its owner node, a bounded number of them
+        /// at the same time. The db is asked for the claim as a whole: its chunk refs, its chunks, its outcome
+        /// </summary>
+        /// <returns>False when the postage batch has no chunk left to push, or can't be pushed further in this cycle</returns>
+        private async Task<bool> TryPushNextChunksAsync(
+            PostageBatchId batchId,
             BeehiveChunkStore chunkStore,
-            PushingChunkRef chunkRef,
             IBeehiveDbContext dbContext,
             BeeNodeLiveInstance ownerNode,
             CancellationToken cancellationToken)
         {
-            try
+            // An isolated node would take the chunks, and keep them in its own store with no peer to push them to.
+            if (ownerNode.Status.IsIsolated)
             {
-                // Get actual chunk.
-                var chunk = await chunkStore.GetAsync(chunkRef.Hash, cancellationToken: cancellationToken);
-                if (chunk is not (SwarmCac or SwarmSoc))
-                    throw new InvalidOperationException("Unknown chunk type");
-
-                // Push chunk to node.
-                try
-                {
-                    if (chunk is SwarmCac cac)
-                    {
-                        await ownerNode.Client.UploadChunkAsync(
-                            cac,
-                            chunkRef.BatchId,
-                            cancellationToken: cancellationToken);
-
-                        logger.SucceededToPushCac(chunkRef.Hash);
-                    }
-                    else
-                    {
-                        await ownerNode.Client.UploadSocAsync(
-                            (SwarmSoc)chunk,
-                            chunkRef.BatchId,
-                            cancellationToken: cancellationToken);
-
-                        logger.SucceededToPushSoc(chunkRef.Hash);
-                    }
-                }
-                catch (Exception e) when (
-                    e is not SwarmSdkApiException { StatusCode: < 500 } &&
-                    !cancellationToken.IsCancellationRequested)
-                {
-                    // The node didn't answer, or failed on its own: nothing says the chunk is at fault. Its ref keeps
-                    // its attempts, and the batch is tried again later.
-                    logger.PostageBatchPushesDeferredOnNodeFailure(chunkRef.BatchId, ownerNode.Id, chunkRef.Hash, e);
-                    deferredBatches[chunkRef.BatchId] = DateTime.UtcNow + RetryBatchAfter;
-
-                    return false;
-                }
-
-                // The chunk ref leaves the queue as pushed. It is kept for a minute, then deleted by the db: until then
-                // it goes back to the queue if the node turns out isolated.
-                await dbContext.ChunkPushQueue.TryFindOneAndSetFieldAsync(
-                    new ExpressionFilterDefinition<PushingChunkRef>(r => r.Id == chunkRef.Id),
-                    r => r.PushedDateTime,
-                    DateTime.UtcNow,
-                    new FindOneAndUpdateOptions<PushingChunkRef>(),
-                    cancellationToken);
-
-                return true;
-            }
-            catch (SwarmSdkApiException e) when (e.StatusCode == 404)
-            {
-                logger.PostageBatchNotFound(chunkRef.BatchId);
-                logger.FailedToPushChunk(chunkRef.Hash, e);
-
-                // The node's answer: the batch is gone. Abandon its queued chunks, no retry can push them anymore.
-                await AbandonPostageBatchPushesAsync(chunkRef.BatchId, dbContext, cancellationToken);
-
+                logger.PostageBatchPushesDeferredOnNodeIsolated(batchId, ownerNode.Id);
+                deferredBatches[batchId] = DateTime.UtcNow + RetryBatchAfter;
                 return false;
             }
-            catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+
+            // The chunk refs and the chunks read for a claim leave the db context with it.
+            using var transientModels = dbContext.StartTransientModelsScope();
+
+            // Claim the next chunk refs of the batch, the oldest first. An update can't be limited to a number of
+            // documents, nor tells which ones it took: the refs to claim are searched, claimed with the time of the
+            // claim, and read back by it. A ref another pusher of the batch claimed meanwhile is not among them.
+            var claimTime = DateTime.UtcNow;
+            var retryBefore = claimTime - retryChunkAfter;
+            var claimableRefIds = await dbContext.ChunkPushQueue.QueryElementsAsync(chunkRefs =>
+                chunkRefs.Where(r =>
+                        r.BatchId == batchId &&
+                        r.PushedDateTime == null &&
+                        (r.HandledDateTime == null || r.HandledDateTime <= retryBefore) &&
+                        r.FailedAttempts < MaxFailedAttempts)
+                    .OrderBy(r => r.CreationDateTime)
+                    .Take(parallelism * ClaimedChunksPerParallelPush)
+                    .Select(r => r.Id)
+                    .ToListAsync(cancellationToken));
+            if (claimableRefIds.Count == 0)
+                return false;
+            await dbContext.ChunkPushQueue.UpdateManyAsync(
+                r => claimableRefIds.Contains(r.Id) &&
+                     r.PushedDateTime == null &&
+                     (r.HandledDateTime == null || r.HandledDateTime <= retryBefore),
+                Builders<PushingChunkRef>.Update.Set(r => r.HandledDateTime, claimTime),
+                cancellationToken: cancellationToken);
+            var claimedRefs = await dbContext.ChunkPushQueue.QueryElementsAsync(chunkRefs =>
+                chunkRefs.Where(r => claimableRefIds.Contains(r.Id) && r.HandledDateTime == claimTime)
+                    .OrderBy(r => r.CreationDateTime)
+                    .ToListAsync(cancellationToken));
+
+            ConcurrentBag<string> failedRefIds = []; //of the chunks that failed on their own
+            string[] freedRefIds; //of the chunks neither pushed nor failed on their own
+            ConcurrentBag<string> pushedRefIds = [];
+            var isBatchNotFound = false;
+            var isBatchStopped = 0; //set by the first push finding that the batch can't go on
+            try
             {
-                // The failure of this chunk alone: the cycle goes on with the next ones of its batch.
-                logger.FailedToPushChunk(chunkRef.Hash, e);
+                // Read the chunks of the claim with one query. Its failure can be of one chunk alone (a document
+                // that is not the chunk it says, a node failing to serve a chunk beehive doesn't hold): then each
+                // chunk is read alone, so the failure stays with its chunk.
+                Dictionary<SwarmHash, SwarmChunk> chunks = [];
+                Dictionary<SwarmHash, Exception> readFailures = [];
+                try
+                {
+                    foreach (var (hash, chunk) in await chunkStore.GetAsync(
+                                 claimedRefs.Select(r => r.Hash),
+                                 cancellationToken: cancellationToken))
+                    {
+                        if (chunk is not null)
+                            chunks[hash] = chunk;
+                        else
+                            readFailures[hash] = new KeyNotFoundException($"Chunk {hash} not found");
+                    }
+                }
+                catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+                {
+                    logger.PostageBatchPushesReadOneByOne(batchId, e);
 
-                var failedChunkRef = await dbContext.ChunkPushQueue.TryFindOneAndUpdateAsync(
-                    new ExpressionFilterDefinition<PushingChunkRef>(r => r.Id == chunkRef.Id),
-                    Builders<PushingChunkRef>.Update.Inc(r => r.FailedAttempts, 1),
-                    new FindOneAndUpdateOptions<PushingChunkRef> { ReturnDocument = ReturnDocument.After },
-                    cancellationToken: cancellationToken);
-                if (failedChunkRef?.FailedAttempts >= MaxFailedAttempts)
-                    logger.ChunkPushAbandoned(chunkRef.Hash, chunkRef.BatchId, failedChunkRef.FailedAttempts);
+                    foreach (var hash in claimedRefs.Select(r => r.Hash).Distinct())
+                    {
+                        try
+                        {
+                            chunks[hash] = await chunkStore.GetAsync(hash, cancellationToken);
+                        }
+                        catch (Exception readException) when (!cancellationToken.IsCancellationRequested)
+                        {
+                            readFailures[hash] = readException;
+                        }
+                    }
+                }
+                foreach (var chunkRef in claimedRefs.Where(r => readFailures.ContainsKey(r.Hash)))
+                {
+                    logger.FailedToPushChunk(chunkRef.Hash, readFailures[chunkRef.Hash]);
+                    failedRefIds.Add(chunkRef.Id);
+                }
 
-                return true;
+                // Push the chunks to the node. The pushes read no model and ask nothing to the db, which serves one
+                // operation at a time: each only reports its outcome.
+                var pushes = claimedRefs
+                    .Where(r => chunks.ContainsKey(r.Hash))
+                    .Select(r => (RefId: r.Id, Chunk: chunks[r.Hash]))
+                    .ToArray();
+                await Parallel.ForEachAsync(
+                    pushes,
+                    new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = parallelism },
+                    async (push, pushCancellationToken) =>
+                    {
+                        // Once the batch can't go on, the chunks not pushed yet are left to a later cycle. The node
+                        // is asked before every chunk whether it is isolated: it can turn so while its batch is pushed.
+                        if (Volatile.Read(ref isBatchStopped) != 0)
+                            return;
+                        if (ownerNode.Status.IsIsolated)
+                        {
+                            if (Interlocked.Exchange(ref isBatchStopped, 1) == 0)
+                                logger.PostageBatchPushesDeferredOnNodeIsolated(batchId, ownerNode.Id);
+                            return;
+                        }
+
+                        try
+                        {
+                            if (push.Chunk is SwarmCac cac)
+                            {
+                                await ownerNode.Client.UploadChunkAsync(
+                                    cac,
+                                    batchId,
+                                    cancellationToken: pushCancellationToken);
+
+                                logger.SucceededToPushCac(cac.Hash);
+                            }
+                            else
+                            {
+                                await ownerNode.Client.UploadSocAsync(
+                                    (SwarmSoc)push.Chunk,
+                                    batchId,
+                                    cancellationToken: pushCancellationToken);
+
+                                logger.SucceededToPushSoc(push.Chunk.Hash);
+                            }
+
+                            pushedRefIds.Add(push.RefId);
+                        }
+                        catch (SwarmSdkApiException e) when (e.StatusCode == 404)
+                        {
+                            // The node's answer: the batch is gone.
+                            if (Interlocked.Exchange(ref isBatchStopped, 1) == 0)
+                            {
+                                isBatchNotFound = true;
+                                logger.PostageBatchNotFound(batchId);
+                                logger.FailedToPushChunk(push.Chunk.Hash, e);
+                            }
+                        }
+                        catch (SwarmSdkApiException e) when (e.StatusCode < 500)
+                        {
+                            // The node refused this chunk: its failure alone, the batch goes on with the others.
+                            logger.FailedToPushChunk(push.Chunk.Hash, e);
+                            failedRefIds.Add(push.RefId);
+                        }
+                        catch (Exception e) when (!pushCancellationToken.IsCancellationRequested)
+                        {
+                            // The node didn't answer, or failed on its own: nothing says the chunk is at fault. Its ref
+                            // keeps its attempts, and the batch is tried again later. The pushes failing at the same
+                            // time tell the same failure of the node, logged once.
+                            if (Interlocked.Exchange(ref isBatchStopped, 1) == 0)
+                                logger.PostageBatchPushesDeferredOnNodeFailure(batchId, ownerNode.Id, push.Chunk.Hash, e);
+                        }
+                    });
             }
+            finally
+            {
+                // Write the outcome of the claim, whatever ended it, a cancellation too: what the node took is
+                // recorded, and a cycle leaves no chunk ref claimed behind it.
+                // A pushed chunk ref leaves the queue. It is kept for a minute, then deleted by the db: until then
+                // it goes back to the queue if the node turns out isolated.
+                var pushedIds = pushedRefIds.ToArray();
+                if (pushedIds.Length > 0)
+                    await dbContext.ChunkPushQueue.UpdateManyAsync(
+                        r => pushedIds.Contains(r.Id),
+                        Builders<PushingChunkRef>.Update.Set(r => r.PushedDateTime, DateTime.UtcNow),
+                        cancellationToken: CancellationToken.None);
+
+                // A chunk that failed on its own is charged, and tried again a minute after its claim.
+                var failedIds = failedRefIds.ToArray();
+                if (failedIds.Length > 0)
+                {
+                    var abandonedRefs = claimedRefs
+                        .Where(r => failedIds.Contains(r.Id) && r.FailedAttempts + 1 >= MaxFailedAttempts)
+                        .Select(r => (r.Hash, FailedAttempts: r.FailedAttempts + 1))
+                        .ToArray();
+                    await dbContext.ChunkPushQueue.UpdateManyAsync(
+                        r => failedIds.Contains(r.Id),
+                        Builders<PushingChunkRef>.Update.Inc(r => r.FailedAttempts, 1),
+                        cancellationToken: CancellationToken.None);
+
+                    foreach (var (hash, failedAttempts) in abandonedRefs)
+                        logger.ChunkPushAbandoned(hash, batchId, failedAttempts);
+                }
+
+                // Any other chunk ref goes back to the queue as it was, unclaimed: the batch stopped before its push,
+                // or on it, for a reason that is not of its chunk.
+                freedRefIds = [.. claimedRefs.Select(r => r.Id).Except(pushedIds).Except(failedIds)];
+                if (freedRefIds.Length > 0)
+                    await dbContext.ChunkPushQueue.UpdateManyAsync(
+                        r => freedRefIds.Contains(r.Id),
+                        Builders<PushingChunkRef>.Update.Set(r => r.HandledDateTime, null),
+                        cancellationToken: CancellationToken.None);
+            }
+
+            // The batch goes on with its next claim when every chunk of this one was pushed, or failed on its own.
+            // A claim that freed chunk refs is the last of its cycle, and its batch waits before it is tried again:
+            // whatever freed them, this instance doesn't claim them again at once.
+            if (freedRefIds.Length == 0)
+                return true;
+
+            if (isBatchNotFound)
+            {
+                // Abandon the queued chunks of the batch, no retry can push them anymore: exhausting their attempts
+                // at once leaves the chunk refs in the final state of any failed push.
+                var abandoned = await dbContext.ChunkPushQueue.UpdateManyAsync(
+                    r => r.BatchId == batchId && r.PushedDateTime == null && r.FailedAttempts < MaxFailedAttempts,
+                    Builders<PushingChunkRef>.Update.Set(r => r.FailedAttempts, MaxFailedAttempts),
+                    cancellationToken: cancellationToken);
+
+                logger.AbandonedPostageBatchChunks(batchId, abandoned.ModifiedCount);
+            }
+            else
+                deferredBatches[batchId] = DateTime.UtcNow + RetryBatchAfter;
+
+            return false;
         }
     }
 }

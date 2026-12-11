@@ -19,7 +19,8 @@ using System.Collections.Generic;
 namespace Etherna.Beehive.Services.Helpers
 {
     /// <summary>
-    /// A logger keeping the events it receives, to assert what a flow logged
+    /// A logger keeping the events it receives, to assert what a flow logged. A flow can log from more than one
+    /// thread at the same time
     /// </summary>
     internal class CapturingLogger : ILogger
     {
@@ -40,7 +41,8 @@ namespace Etherna.Beehive.Services.Helpers
         {
             ArgumentNullException.ThrowIfNull(formatter);
 
-            Events.Add((logLevel, eventId.Name ?? "", formatter(state, exception)));
+            lock (Events)
+                Events.Add((logLevel, eventId.Name ?? "", formatter(state, exception)));
         }
     }
 
