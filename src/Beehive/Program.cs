@@ -237,6 +237,7 @@ namespace Etherna.Beehive
             services.Configure<DevNodeOptions>(config.GetSection(DevNodeOptions.ConfigPosition));
             services.Configure<NodesAddressMaintainerOptions>(config.GetSection(NodesAddressMaintainerOptions.ConfigPosition));
             services.Configure<NodesChequebookMaintainerOptions>(config.GetSection(NodesChequebookMaintainerOptions.ConfigPosition));
+            services.Configure<PushChunksOptions>(config.GetSection(PushChunksOptions.ConfigPosition));
             services.Configure<SeedDbOptions>(config.GetSection(SeedDbOptions.ConfigPosition));
             
             // Configure api handler.
