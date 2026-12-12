@@ -45,6 +45,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
         IBeeNodeLiveManager beeNodeLiveManager,
         ILogger<PushChunksBackgroundService> logger,
         IOptions<PushChunksOptions> options,
+        IPushChunksSignaler pushChunksSignaler,
         ISerializerModifierAccessor serializerModifierAccessor,
         IServiceScopeFactory serviceScopeFactory)
         : BackgroundService
@@ -65,10 +66,15 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 nameof(options),
                 options.Value.Parallelism,
                 $"{PushChunksOptions.ConfigPosition}:{nameof(PushChunksOptions.Parallelism)} must be at least 1");
-        private readonly TimeSpan processInterval = TimeSpan.FromSeconds(5);
         private readonly TimeSpan retryChunkAfter = TimeSpan.FromSeconds(60);
 
         // Properties.
+        /// <summary>
+        /// How long the pushes wait for a signal of chunks queued before they look at the queue again, and the time
+        /// between two rounds of the requeue
+        /// </summary>
+        internal TimeSpan ProcessInterval { get; init; } = TimeSpan.FromSeconds(5);
+
         /// <summary>
         /// How long a postage batch whose owner node can't take its chunks waits before it is tried again
         /// </summary>
@@ -225,8 +231,10 @@ namespace Etherna.Beehive.Services.Tasks.Background
                     logger.UnhandledExceptionPushingChunksToNode(ex);
                 }
 
+                // Wait for the chunks an upload of this instance queues, or for the next poll of the queue, which
+                // finds what nothing signals: the chunks queued by another instance, and the ones a cycle left.
                 if (!stoppingToken.IsCancellationRequested)
-                    await Task.Delay(processInterval, stoppingToken);
+                    await pushChunksSignaler.WaitAsync(ProcessInterval, stoppingToken);
             }
         }
 
@@ -245,7 +253,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 }
 
                 if (!stoppingToken.IsCancellationRequested)
-                    await Task.Delay(processInterval, stoppingToken);
+                    await Task.Delay(ProcessInterval, stoppingToken);
             }
         }
 

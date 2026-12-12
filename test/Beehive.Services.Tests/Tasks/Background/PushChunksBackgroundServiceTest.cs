@@ -63,6 +63,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
         private Func<Task>? onPushAsync; //awaited by a node before it answers a push
         private Action? onQueueUpdate; //run before the queue applies an update
         private readonly Dictionary<PostageBatchId, BeeNodeLiveInstance> ownerNodes = [];
+        private readonly PushChunksSignaler pushChunksSignaler = new();
         private readonly List<SwarmHash> pushedHashes = [];
         private readonly Dictionary<string, Exception> pushFailures = []; //by node id, thrown for every chunk
         private readonly Dictionary<SwarmHash, Exception> pushFailuresByChunk = [];
@@ -416,6 +417,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 new Mock<IBeeNodeLiveManager>().Object,
                 logger,
                 new OptionsWrapper<PushChunksOptions>(new PushChunksOptions()),
+                pushChunksSignaler,
                 new Mock<ISerializerModifierAccessor>().Object,
                 scopeFactoryMock.Object)
             {
@@ -546,6 +548,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 new Mock<IBeeNodeLiveManager>().Object,
                 logger,
                 new OptionsWrapper<PushChunksOptions>(new PushChunksOptions()),
+                pushChunksSignaler,
                 new Mock<ISerializerModifierAccessor>().Object,
                 scopeFactoryMock.Object)
             {
@@ -578,6 +581,37 @@ namespace Etherna.Beehive.Services.Tasks.Background
 
             Assert.Equal([soc.Hash], pushedHashes);
             Assert.Empty(Waiting);
+        }
+
+        [Fact]
+        public async Task PushesAtOnceTheChunksSignaledWhileItWaits()
+        {
+            using var waitingService = NewPollingService(TimeSpan.FromHours(1)); //the signal alone can wake it
+
+            await waitingService.StartAsync(TestContext.Current.CancellationToken);
+            var hasFoundNothing = await WaitUntilAsync(() => IsLogged("NoChunksToPush")); //its first cycle, at the start
+            var queued = Enqueue(BatchA, 1); //by an upload, which signals it
+            pushChunksSignaler.Signal();
+            var isPushed = await WaitUntilAsync(() => IsPushed(queued.Hash));
+            await waitingService.StopAsync(TestContext.Current.CancellationToken);
+
+            Assert.True(hasFoundNothing);
+            Assert.True(isPushed);
+        }
+
+        [Fact]
+        public async Task PushesAtTheNextPollTheChunksNothingSignals()
+        {
+            using var pollingService = NewPollingService(TimeSpan.FromSeconds(1));
+
+            await pollingService.StartAsync(TestContext.Current.CancellationToken);
+            var hasFoundNothing = await WaitUntilAsync(() => IsLogged("NoChunksToPush")); //its first cycle, at the start
+            var queued = Enqueue(BatchA, 1); //by another instance: nothing signals it
+            var isPushed = await WaitUntilAsync(() => IsPushed(queued.Hash));
+            await pollingService.StopAsync(TestContext.Current.CancellationToken);
+
+            Assert.True(hasFoundNothing);
+            Assert.True(isPushed);
         }
 
         [Fact]
@@ -746,6 +780,40 @@ namespace Etherna.Beehive.Services.Tasks.Background
         }
 
         /// <summary>
+        /// Whether the service logged the event, read while it runs
+        /// </summary>
+        private bool IsLogged(string eventName)
+        {
+            lock (logger.Events)
+                return logger.Events.Any(e => e.EventName == eventName);
+        }
+
+        /// <summary>
+        /// Whether a node took the chunk, read while the service runs
+        /// </summary>
+        private bool IsPushed(SwarmHash hash)
+        {
+            lock (pushedHashes)
+                return pushedHashes.Contains(hash);
+        }
+
+        /// <summary>
+        /// A service pushing one chunk at a time, which looks at the queue again after the interval given when nothing
+        /// signals it chunks queued
+        /// </summary>
+        private PushChunksBackgroundService NewPollingService(TimeSpan processInterval) =>
+            new(
+                beeNodeLiveManagerMock.Object,
+                logger,
+                new OptionsWrapper<PushChunksOptions>(new PushChunksOptions { Parallelism = 1 }),
+                pushChunksSignaler,
+                new Mock<ISerializerModifierAccessor>().Object,
+                scopeFactoryMock.Object)
+            {
+                ProcessInterval = processInterval
+            };
+
+        /// <summary>
         /// A service pushing as many chunks at the same time as given
         /// </summary>
         private PushChunksBackgroundService NewService(int parallelism) =>
@@ -753,6 +821,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 beeNodeLiveManagerMock.Object,
                 logger,
                 new OptionsWrapper<PushChunksOptions>(new PushChunksOptions { Parallelism = parallelism }),
+                pushChunksSignaler,
                 new Mock<ISerializerModifierAccessor>().Object,
                 scopeFactoryMock.Object);
 
@@ -769,6 +838,19 @@ namespace Etherna.Beehive.Services.Tasks.Background
                     .Select(result => $"beehive_push_chunks_total{{node=\"{nodeId}\",result=\"{result}\"}}")
                     .Append($"beehive_push_chunks_abandoned_total{{node=\"{nodeId}\"}}"))
                 .ToDictionary(series => series, series => samples.GetValueOrDefault(series));
+        }
+
+        /// <returns>False when the condition doesn't hold within a bound no working service gets near</returns>
+        private static async Task<bool> WaitUntilAsync(Func<bool> condition)
+        {
+            var bound = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (!condition())
+            {
+                if (DateTime.UtcNow > bound)
+                    return false;
+                await Task.Delay(10, TestContext.Current.CancellationToken);
+            }
+            return true;
         }
 
         // Classes.
