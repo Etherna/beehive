@@ -16,6 +16,7 @@ using Etherna.Beehive.Domain.Exceptions;
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services.Extensions;
+using Etherna.Beehive.Services.Metrics;
 using Etherna.Beehive.Services.Utilities;
 using Etherna.Beehive.Services.Utilities.Models;
 using Etherna.MongoDB.Driver;
@@ -80,17 +81,31 @@ namespace Etherna.Beehive.Services.Domain
                 node => Task.FromResult(node.IsBatchCreationEnabled && !node.Status.IsIsolated));
 
             if (beeNodeInstance is null)
+            {
+                BeehiveMetrics.RecordPostageBatchPurchase("", PostageBatchPurchaseResults.NoNode);
                 throw new BeeNodeUnavailableException("No node can create the batch: every node is not alive, isolated, or not enabled to create batches");
+            }
 
             // Buy postage.
-            var (batchId, txHash) = await beeNodeInstance.Client.BuyPostageBatchAsync(
-                amount,
-                depth,
-                label,
-                immutable,
-                gasLimit,
-                gasPrice);
-            
+            PostageBatchId batchId;
+            EthTxHash txHash;
+            try
+            {
+                (batchId, txHash) = await beeNodeInstance.Client.BuyPostageBatchAsync(
+                    amount,
+                    depth,
+                    label,
+                    immutable,
+                    gasLimit,
+                    gasPrice);
+            }
+            catch
+            {
+                BeehiveMetrics.RecordPostageBatchPurchase(beeNodeInstance.Id, PostageBatchPurchaseResults.Failed);
+                throw;
+            }
+            BeehiveMetrics.RecordPostageBatchPurchase(beeNodeInstance.Id, PostageBatchPurchaseResults.Succeeded);
+
             // Store postage batch cache.
             var batchCache = new PostageBatchCache(
                 batchId,
@@ -349,31 +364,47 @@ namespace Etherna.Beehive.Services.Domain
         {
             ArgumentNullException.ThrowIfNull(postageBatchCache);
 
-            // Ask the owner node, unless the heartbeat already knows it can't answer.
-            var ownerNode = GetPostageBatchOwnerNode(postageBatchCache);
-            var notAliveReason = ownerNode.Status.NotAliveReason;
-            if (notAliveReason is not null)
-                throw new BeeNodeUnavailableException(notAliveReason);
-
-            PostageBatch postageBatch;
             try
             {
-                postageBatch = await ownerNode.GetPostageBatchAsync(postageBatchCache.BatchId);
-            }
-            catch (SwarmSdkApiException e) when (e.StatusCode == 404)
-            {
-                //the node's answer: the batch is gone
-                throw new PostageBatchNotFoundException(
-                    $"Batch {postageBatchCache.BatchId} not found on its owner node {ownerNode.Id}", e);
-            }
-            catch (Exception e) when (e.IsBeeNodeCallFailure())
-            {
-                throw new BeeNodeUnavailableException(e.GetBeeNodeFailureReason(), e);
-            }
+                // Ask the owner node, unless the heartbeat already knows it can't answer.
+                var ownerNode = GetPostageBatchOwnerNode(postageBatchCache);
+                var notAliveReason = ownerNode.Status.NotAliveReason;
+                if (notAliveReason is not null)
+                    throw new BeeNodeUnavailableException(notAliveReason);
 
-            if (!postageBatch.IsUsable)
-                throw new PostageBatchNotUsableException(
-                    $"Batch {postageBatchCache.BatchId} is not usable yet on its owner node {ownerNode.Id}");
+                PostageBatch postageBatch;
+                try
+                {
+                    postageBatch = await ownerNode.GetPostageBatchAsync(postageBatchCache.BatchId);
+                }
+                catch (SwarmSdkApiException e) when (e.StatusCode == 404)
+                {
+                    //the node's answer: the batch is gone
+                    throw new PostageBatchNotFoundException(
+                        $"Batch {postageBatchCache.BatchId} not found on its owner node {ownerNode.Id}", e);
+                }
+                catch (Exception e) when (e.IsBeeNodeCallFailure())
+                {
+                    throw new BeeNodeUnavailableException(e.GetBeeNodeFailureReason(), e);
+                }
+
+                if (!postageBatch.IsUsable)
+                    throw new PostageBatchNotUsableException(
+                        $"Batch {postageBatchCache.BatchId} is not usable yet on its owner node {ownerNode.Id}");
+            }
+            catch (Exception e) when (e is BeeNodeUnavailableException or PostageBatchNotFoundException or PostageBatchNotUsableException)
+            {
+                // Count the refusal by its reason, on the owner node the cache names.
+                BeehiveMetrics.RecordPostageBatchUsableCheckFailure(
+                    postageBatchCache.OwnerNodeId,
+                    e switch
+                    {
+                        PostageBatchNotFoundException => PostageBatchUsableCheckFailureReasons.NotFound,
+                        PostageBatchNotUsableException => PostageBatchUsableCheckFailureReasons.NotUsable,
+                        _ => PostageBatchUsableCheckFailureReasons.NodeUnavailable
+                    });
+                throw;
+            }
         }
 
         // Helpers.

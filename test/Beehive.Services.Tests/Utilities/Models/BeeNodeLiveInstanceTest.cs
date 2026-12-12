@@ -84,6 +84,26 @@ namespace Etherna.Beehive.Services.Utilities.Models
             Assert.True(devNode.Status.ConnectedPeers >= NodeNetworkStatuses.MinConnectedPeers);
         }
 
+        [Fact]
+        public async Task CountsTheHeartbeatsTheNodeDoesNotAnswer()
+        {
+            // Setup.
+            //an id of its own: the counter is shared by every test of the process
+            var node = new BeeNodeLiveInstance($"node-{Guid.NewGuid():N}", clientMock.Object, true, logger);
+
+            // Action.
+            await node.TryRefreshStatusAsync(NodeNetworkStatuses.MinConnectedPeers); //alive
+            isHealthy = false;
+            await node.TryRefreshStatusAsync(NodeNetworkStatuses.MinConnectedPeers); //not alive
+            await node.TryRefreshStatusAsync(NodeNetworkStatuses.MinConnectedPeers); //still not alive
+            isHealthy = true;
+            statusFailure = new HttpRequestException("Connection reset by peer");
+            await node.TryRefreshStatusAsync(NodeNetworkStatuses.MinConnectedPeers); //alive, its status not answering
+
+            // Assert.
+            Assert.Equal(2, await MetricSamples.ReadAsync($"beehive_node_heartbeat_failures_total{{node=\"{node.Id}\"}}"));
+        }
+
         [Theory]
         [InlineData(4, true, "4 connected peers (at least 5 required)")]
         [InlineData(0, false, "0 connected peers (at least 5 required), not reachable by its peers")]

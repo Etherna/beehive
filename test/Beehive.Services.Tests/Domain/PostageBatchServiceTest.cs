@@ -172,6 +172,38 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         [Fact]
+        public async Task BuyPostageBatchCountsThePurchasesByNodeAndOutcome()
+        {
+            // Setup.
+            //the counters are shared by the tests of this class only, which run one at a time
+            const string SucceededSeries = "beehive_postage_batch_purchases_total{node=\"nodeA\",result=\"succeeded\"}";
+            const string FailedSeries = "beehive_postage_batch_purchases_total{node=\"nodeA\",result=\"failed\"}";
+            const string NoNodeSeries = "beehive_postage_batch_purchases_total{node=\"\",result=\"no_node\"}";
+            var countersBefore = await ReadCountersAsync(SucceededSeries, FailedSeries, NoNodeSeries);
+            SelectNodesInOrderForBatchCreation();
+            nodeAClientMock.SetupSequence(c => c.BuyPostageBatchAsync(
+                    It.IsAny<BzzValue>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<bool?>(),
+                    It.IsAny<ulong?>(), It.IsAny<XDaiValue?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((BatchOnNodeAId, EthTxHash.Zero))
+                .ThrowsAsync(new HttpRequestException("Connection refused"));
+
+            // Action.
+            await service.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1000), 20, null, false, null, null);
+            await Assert.ThrowsAsync<HttpRequestException>(() =>
+                service.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1000), 20, null, false, null, null));
+            NodeNetworkStatuses.Isolate(nodeA.Status);
+            NodeNetworkStatuses.Isolate(nodeB.Status);
+            await Assert.ThrowsAsync<BeeNodeUnavailableException>(() =>
+                service.BuyPostageBatchAsync(BzzValue.FromPlurDecimal(1000), 20, null, false, null, null));
+
+            // Assert.
+            var countersAfter = await ReadCountersAsync(SucceededSeries, FailedSeries, NoNodeSeries);
+            Assert.Equal(
+                [1, 1, 1],
+                countersAfter.Zip(countersBefore, (after, before) => after - before));
+        }
+
+        [Fact]
         public async Task BuyPostageBatchRefusesWhenEveryNodeIsIsolated()
         {
             // Setup.
@@ -476,6 +508,43 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         [Fact]
+        public async Task VerifyPostageBatchUsableCountsTheRefusalsByOwnerNodeAndReason()
+        {
+            // Setup.
+            //the counters are shared by the tests of this class only, which run one at a time
+            string[] series =
+            [
+                "beehive_postage_batch_usable_check_failures_total{node=\"nodeB\",reason=\"node_unavailable\"}",
+                "beehive_postage_batch_usable_check_failures_total{node=\"nodeB\",reason=\"not_found\"}",
+                "beehive_postage_batch_usable_check_failures_total{node=\"nodeB\",reason=\"not_usable\"}",
+                "beehive_postage_batch_usable_check_failures_total{node=\"nodeGone\",reason=\"node_unavailable\"}"
+            ];
+            var countersBefore = await ReadCountersAsync(series);
+            var batchOnNodeB = NewPostageBatchCache(BatchOnNodeBId, NodeBId);
+            nodeBClientMock.SetupSequence(c => c.GetPostageBatchAsync(BatchOnNodeBId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(NewLivePostageBatchResponse(BatchOnNodeBId, isUsable: true))
+                .ThrowsAsync(NewApiException(404, """{"code":404,"message":"issuer does not exist"}"""))
+                .ReturnsAsync(NewLivePostageBatchResponse(BatchOnNodeBId, isUsable: false))
+                .ThrowsAsync(new HttpRequestException("Connection refused"));
+
+            // Action.
+            await service.VerifyPostageBatchUsableAsync(batchOnNodeB); //usable: no refusal
+            await Assert.ThrowsAsync<PostageBatchNotFoundException>(() => service.VerifyPostageBatchUsableAsync(batchOnNodeB));
+            await Assert.ThrowsAsync<PostageBatchNotUsableException>(() => service.VerifyPostageBatchUsableAsync(batchOnNodeB));
+            await Assert.ThrowsAsync<BeeNodeUnavailableException>(() => service.VerifyPostageBatchUsableAsync(batchOnNodeB));
+            nodeB.Status.FailedHeartbeatAttempt(["Node is not ready"], DateTime.UtcNow);
+            await Assert.ThrowsAsync<BeeNodeUnavailableException>(() => service.VerifyPostageBatchUsableAsync(batchOnNodeB));
+            await Assert.ThrowsAsync<BeeNodeUnavailableException>(() =>
+                service.VerifyPostageBatchUsableAsync(NewPostageBatchCache(BatchOnNodeAId, "nodeGone"))); //not registered
+
+            // Assert.
+            var countersAfter = await ReadCountersAsync(series);
+            Assert.Equal(
+                [2, 1, 1, 1],
+                countersAfter.Zip(countersBefore, (after, before) => after - before));
+        }
+
+        [Fact]
         public async Task VerifyPostageBatchUsableRefusesBatchNotFoundOnOwnerNode()
         {
             // Setup.
@@ -590,6 +659,12 @@ namespace Etherna.Beehive.Services.Domain
             buckets[5] = 7; //the fullest bucket gives the utilization
             buckets[6] = 2;
             return new PostageBatchCache(batchId, buckets, 20, true, ownerNodeId);
+        }
+
+        private static async Task<double[]> ReadCountersAsync(params string[] series)
+        {
+            var samples = await MetricSamples.ScrapeAsync(Prometheus.Metrics.DefaultRegistry);
+            return [.. series.Select(s => samples.GetValueOrDefault(s))];
         }
     }
 }
