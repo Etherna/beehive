@@ -28,10 +28,12 @@ using Etherna.Beehive.Extensions;
 using Etherna.Beehive.Options;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services;
+using Etherna.Beehive.Services.Metrics;
 using Etherna.Beehive.Services.Options;
 using Etherna.Beehive.Services.Tasks;
 using Etherna.Beehive.Services.Tasks.Background;
 using Etherna.Beehive.Services.Tasks.Cron;
+using Etherna.Beehive.Services.Utilities;
 using Etherna.DomainEvents;
 using Etherna.Scrinium.AspNetCore.UI;
 using Etherna.Scrinium.Core.ExecContext.AsyncLocal;
@@ -48,6 +50,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using Prometheus;
 using Scalar.AspNetCore;
 using Serilog;
 using Serilog.Debugging;
@@ -357,6 +360,7 @@ namespace Etherna.Beehive
 
             app.UseStaticFiles();
             app.UseRouting();
+            app.UseHttpMetrics(); //after the routing, so that a request is labeled by its endpoint
 
             app.UseAuthorization();
 
@@ -371,6 +375,12 @@ namespace Etherna.Beehive
             
             app.MapBeehiveApi();
             app.MapSwarmApi();
+
+            // Add the Prometheus metrics, with the bee nodes as the heartbeat reads them.
+            app.MapMetrics();
+            BeehiveMetrics.ExportBeeNodes(
+                app.Services.GetRequiredService<IBeeNodeLiveManager>(),
+                Prometheus.Metrics.DefaultRegistry);
 
             // Add Hangfire.
             app.UseHangfireDashboard(

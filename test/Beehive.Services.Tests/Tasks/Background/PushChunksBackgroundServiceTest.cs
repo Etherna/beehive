@@ -230,6 +230,45 @@ namespace Etherna.Beehive.Services.Tasks.Background
         }
 
         [Fact]
+        public async Task CountsThePushesByNodeAndOutcomeAndTheChunksAbandoned()
+        {
+            //the first batch: a chunk pushed, one refused at its last attempt, one beehive can't read
+            Enqueue(BatchA, 1);
+            var refusedAtLastAttempt = Enqueue(BatchA, 2, failedAttempts: 99);
+            var unreadable = Enqueue(BatchA, 3);
+            pushFailuresByChunk[refusedAtLastAttempt.Hash] = ApiException(400);
+            db.SwarmChunks.RemoveAll(c => c.Id == unreadable.Hash);
+            //the second batch: its node reports it gone at its first chunk, with another one waiting
+            var gone = Enqueue(BatchB, 4);
+            Enqueue(BatchB, 5);
+            pushFailuresByChunk[gone.Hash] = ApiException(404);
+            var countersBefore = await ReadPushCountersAsync();
+
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None)); //the first batch
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None)); //the second batch
+            //then the node of the first batch fails a new chunk
+            Enqueue(BatchA, 6);
+            pushFailures[nodeA.Instance.Id] = new HttpRequestException("Connection refused");
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None));
+            var countersAfter = await ReadPushCountersAsync();
+
+            Dictionary<string, double> expectedIncrements = new()
+            {
+                ["beehive_push_chunks_abandoned_total{node=\"nodeA\"}"] = 1,
+                ["beehive_push_chunks_abandoned_total{node=\"nodeB\"}"] = 2, //every chunk of the batch gone
+                ["beehive_push_chunks_total{node=\"nodeA\",result=\"failed_404\"}"] = 0,
+                ["beehive_push_chunks_total{node=\"nodeA\",result=\"failed_node\"}"] = 1,
+                ["beehive_push_chunks_total{node=\"nodeA\",result=\"failed_other\"}"] = 2,
+                ["beehive_push_chunks_total{node=\"nodeA\",result=\"pushed\"}"] = 1,
+                ["beehive_push_chunks_total{node=\"nodeB\",result=\"failed_404\"}"] = 1,
+                ["beehive_push_chunks_total{node=\"nodeB\",result=\"failed_node\"}"] = 0,
+                ["beehive_push_chunks_total{node=\"nodeB\",result=\"failed_other\"}"] = 0,
+                ["beehive_push_chunks_total{node=\"nodeB\",result=\"pushed\"}"] = 0
+            };
+            Assert.Equal(expectedIncrements, countersAfter.ToDictionary(c => c.Key, c => c.Value - countersBefore[c.Key]));
+        }
+
+        [Fact]
         public async Task GivesBackToTheQueueTheChunksPushedToANodeFoundIsolated()
         {
             //both nodes took the chunks of their batches, then the heartbeat finds the first one isolated, with
@@ -716,6 +755,21 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 new OptionsWrapper<PushChunksOptions>(new PushChunksOptions { Parallelism = parallelism }),
                 new Mock<ISerializerModifierAccessor>().Object,
                 scopeFactoryMock.Object);
+
+        /// <summary>
+        /// The push counters of both nodes: shared by the tests of this class only, which run one at a time
+        /// </summary>
+        private static async Task<Dictionary<string, double>> ReadPushCountersAsync()
+        {
+            string[] nodeIds = ["nodeA", "nodeB"];
+            string[] results = ["failed_404", "failed_node", "failed_other", "pushed"];
+            var samples = await MetricSamples.ScrapeAsync(Prometheus.Metrics.DefaultRegistry);
+            return nodeIds
+                .SelectMany(nodeId => results
+                    .Select(result => $"beehive_push_chunks_total{{node=\"{nodeId}\",result=\"{result}\"}}")
+                    .Append($"beehive_push_chunks_abandoned_total{{node=\"{nodeId}\"}}"))
+                .ToDictionary(series => series, series => samples.GetValueOrDefault(series));
+        }
 
         // Classes.
         /// <summary>

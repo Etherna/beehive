@@ -16,6 +16,7 @@ using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services.Domain;
 using Etherna.Beehive.Services.Extensions;
+using Etherna.Beehive.Services.Metrics;
 using Etherna.Beehive.Services.Options;
 using Etherna.Beehive.Services.Utilities;
 using Etherna.Beehive.Services.Utilities.Models;
@@ -342,6 +343,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 foreach (var chunkRef in claimedRefs.Where(r => readFailures.ContainsKey(r.Hash)))
                 {
                     logger.FailedToPushChunk(chunkRef.Hash, readFailures[chunkRef.Hash]);
+                    BeehiveMetrics.RecordChunkPush(ownerNode.Id, ChunkPushResults.FailedOther);
                     failedRefIds.Add(chunkRef.Id);
                 }
 
@@ -388,11 +390,13 @@ namespace Etherna.Beehive.Services.Tasks.Background
                                 logger.SucceededToPushSoc(push.Chunk.Hash);
                             }
 
+                            BeehiveMetrics.RecordChunkPush(ownerNode.Id, ChunkPushResults.Pushed);
                             pushedRefIds.Add(push.RefId);
                         }
                         catch (SwarmSdkApiException e) when (e.StatusCode == 404)
                         {
                             // The node's answer: the batch is gone.
+                            BeehiveMetrics.RecordChunkPush(ownerNode.Id, ChunkPushResults.Failed404);
                             if (Interlocked.Exchange(ref isBatchStopped, 1) == 0)
                             {
                                 isBatchNotFound = true;
@@ -404,6 +408,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
                         {
                             // The node refused this chunk: its failure alone, the batch goes on with the others.
                             logger.FailedToPushChunk(push.Chunk.Hash, e);
+                            BeehiveMetrics.RecordChunkPush(ownerNode.Id, ChunkPushResults.FailedOther);
                             failedRefIds.Add(push.RefId);
                         }
                         catch (Exception e) when (!pushCancellationToken.IsCancellationRequested)
@@ -411,6 +416,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
                             // The node didn't answer, or failed on its own: nothing says the chunk is at fault. Its ref
                             // keeps its attempts, and the batch is tried again later. The pushes failing at the same
                             // time tell the same failure of the node, logged once.
+                            BeehiveMetrics.RecordChunkPush(ownerNode.Id, ChunkPushResults.FailedNode);
                             if (Interlocked.Exchange(ref isBatchStopped, 1) == 0)
                                 logger.PostageBatchPushesDeferredOnNodeFailure(batchId, ownerNode.Id, push.Chunk.Hash, e);
                         }
@@ -444,6 +450,8 @@ namespace Etherna.Beehive.Services.Tasks.Background
 
                     foreach (var (hash, failedAttempts) in abandonedRefs)
                         logger.ChunkPushAbandoned(hash, batchId, failedAttempts);
+                    if (abandonedRefs.Length > 0)
+                        BeehiveMetrics.RecordAbandonedChunkPushes(ownerNode.Id, abandonedRefs.Length);
                 }
 
                 // Any other chunk ref goes back to the queue as it was, unclaimed: the batch stopped before its push,
@@ -472,6 +480,8 @@ namespace Etherna.Beehive.Services.Tasks.Background
                     cancellationToken: cancellationToken);
 
                 logger.AbandonedPostageBatchChunks(batchId, abandoned.ModifiedCount);
+                if (abandoned.ModifiedCount > 0)
+                    BeehiveMetrics.RecordAbandonedChunkPushes(ownerNode.Id, abandoned.ModifiedCount);
             }
             else
                 deferredBatches[batchId] = DateTime.UtcNow + RetryBatchAfter;

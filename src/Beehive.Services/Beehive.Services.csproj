@@ -19,6 +19,7 @@
     <PackageReference Include="Etherna.Scrinium.Hangfire" Version="0.25.9" />
     <PackageReference Include="Nethereum.JsonRpc.WebSocketClient" Version="7.1.0" />
     <PackageReference Include="Etherna.SwarmSdk.Client" Version="0.6.0-alpha.186" />
+    <PackageReference Include="prometheus-net" Version="8.2.1" />
   </ItemGroup>
 
   <ItemGroup>

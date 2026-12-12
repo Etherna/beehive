@@ -14,6 +14,7 @@
 
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Services.Extensions;
+using Etherna.Beehive.Services.Metrics;
 using Etherna.Beehive.Services.Utilities.DevNode;
 using Etherna.SwarmSdk;
 using Etherna.SwarmSdk.Models;
@@ -134,6 +135,7 @@ namespace Etherna.Beehive.Services.Utilities.Models
             if (failureReason is not null)
             {
                 Status.FailedHeartbeatAttempt([failureReason], heartbeatTimeStamp);
+                BeehiveMetrics.RecordHeartbeatFailure(Id);
                 if (isFirstHeartbeat || wasAlive)
                     logger.BeeNodeNotAlive(Id, failureReason, failureException);
                 LogIsolationChange(wasIsolated);
