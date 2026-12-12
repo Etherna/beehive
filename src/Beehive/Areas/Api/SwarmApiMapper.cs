@@ -63,13 +63,21 @@ namespace Etherna.Beehive.Areas.Api
                 .Produces(StatusCodes.Status416RangeNotSatisfiable)
                 .Produces(StatusCodes.Status422UnprocessableEntity);
             
-            builder.MapHead("/bytes/{reference}",
+            builder.MapHead("/bytes/{reference}", //the path of GET, whose file result writes no body on HEAD
                     (IBytesApiHandler handler,
-                            [FromRoute] SwarmReference reference) =>
-                        handler.GetBytesHeadersAsync(reference))
+                            [FromRoute] SwarmReference reference,
+                            [FromHeader(Name = SwarmHttpConsts.SwarmRedundancyLevelHeader)] RedundancyLevel redundancyLevel = RedundancyLevel.Paranoid,
+                            [FromHeader(Name = SwarmHttpConsts.SwarmRedundancyStrategyHeader)] RedundancyStrategy redundancyStrategy = RedundancyStrategy.Data,
+                            [FromHeader(Name = SwarmHttpConsts.SwarmRedundancyFallbackModeHeader)] bool redundancyStrategyFallback = true) =>
+                        handler.DownloadBytesAsync(reference, redundancyLevel, redundancyStrategy, redundancyStrategyFallback))
                 .Produces(StatusCodes.Status200OK)
+                .Produces(StatusCodes.Status206PartialContent)
+                .Produces(StatusCodes.Status304NotModified)
                 .Produces(StatusCodes.Status400BadRequest)
-                .Produces(StatusCodes.Status404NotFound);
+                .Produces(StatusCodes.Status404NotFound)
+                .Produces(StatusCodes.Status412PreconditionFailed)
+                .Produces(StatusCodes.Status416RangeNotSatisfiable)
+                .Produces(StatusCodes.Status422UnprocessableEntity);
             
             builder.MapPost("/bytes",
                     (IBytesApiHandler handler,
@@ -108,20 +116,25 @@ namespace Etherna.Beehive.Areas.Api
                 .Produces(StatusCodes.Status416RangeNotSatisfiable)
                 .Produces(StatusCodes.Status422UnprocessableEntity);
             
-            builder.MapHead("/bzz/{**address}",
+            builder.MapHead("/bzz/{**address}", //the path of GET, whose file result writes no body on HEAD
                     (IBzzApiHandler handler,
                             [FromRoute] string address,
                             [FromHeader(Name = SwarmHttpConsts.SwarmRedundancyLevelHeader)] RedundancyLevel redundancyLevel = RedundancyLevel.Paranoid,
-                            [FromHeader(Name = SwarmHttpConsts.SwarmRedundancyStrategyHeader)] RedundancyStrategy redundancyStrategy = RedundancyStrategy.Data, 
+                            [FromHeader(Name = SwarmHttpConsts.SwarmRedundancyStrategyHeader)] RedundancyStrategy redundancyStrategy = RedundancyStrategy.Data,
                             [FromHeader(Name = SwarmHttpConsts.SwarmRedundancyFallbackModeHeader)] bool redundancyStrategyFallback = true) =>
-                        handler.GetBzzHeadersAsync(
+                        handler.DownloadBzzAsync(
                             address,
                             redundancyLevel,
                             redundancyStrategy,
                             redundancyStrategyFallback))
                 .Produces(StatusCodes.Status200OK)
+                .Produces(StatusCodes.Status206PartialContent)
+                .Produces(StatusCodes.Status304NotModified)
                 .Produces(StatusCodes.Status400BadRequest)
-                .Produces(StatusCodes.Status404NotFound);
+                .Produces(StatusCodes.Status404NotFound)
+                .Produces(StatusCodes.Status412PreconditionFailed)
+                .Produces(StatusCodes.Status416RangeNotSatisfiable)
+                .Produces(StatusCodes.Status422UnprocessableEntity);
             
             builder.MapPost("/bzz",
                 (IBzzApiHandler handler,

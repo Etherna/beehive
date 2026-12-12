@@ -20,8 +20,6 @@ using Etherna.Beehive.Services.Domain;
 using Etherna.Beehive.Services.Utilities;
 using Etherna.Scrinium.Core.Serialization.Modifiers;
 using Etherna.SwarmSdk.Chunks;
-using Etherna.SwarmSdk.Exceptions;
-using Etherna.SwarmSdk.Hashing;
 using Etherna.SwarmSdk.Hashing.Pipeline;
 using Etherna.SwarmSdk.Models;
 using Microsoft.AspNetCore.Http;
@@ -61,43 +59,17 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                     redundancyStrategy,
                     redundancyStrategyFallback);
 
-                //range processing emits non-safelisted Accept-Ranges (and Content-Range on partial responses).
-                httpContext.Response.Headers.ExposeHeaders(HeaderNames.AcceptRanges, HeaderNames.ContentRange);
+                //the file result answers the preconditions on the entity tag, and writes no body on HEAD. Range
+                //processing emits non-safelisted Accept-Ranges (and Content-Range on partial responses).
+                httpContext.Response.Headers.ExposeHeaders(
+                    HeaderNames.AcceptRanges,
+                    HeaderNames.ContentRange,
+                    HeaderNames.ETag);
                 return Results.Stream(
                     dataStream,
                     BeehiveHttpConsts.ApplicationOctetStreamContentType,
+                    entityTag: dataStream.Reference.ToEntityTag(),
                     enableRangeProcessing: true);
-            });
-
-        public Task<IResult> GetBytesHeadersAsync(SwarmReference reference) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                await using var chunkStore =
-                    new BeehiveChunkStore(beeNodeLiveManager, dbContext, logger, serializerModifierAccessor);
-                var chunk = await chunkStore.GetAsync(reference.Hash);
-                if (chunk is not SwarmCac cac) //bytes can only read from cac
-                    throw new SwarmChunkTypeException(chunk);
-
-                ulong dataLength;
-                if (reference.IsEncrypted)
-                {
-                    ChunkEncrypter.DecryptChunk(
-                        cac,
-                        reference.EncryptionKey!.Value,
-                        new Hasher(),
-                        out var decryptedSpanData);
-                    dataLength = SwarmCac.SpanToLength(decryptedSpanData[..SwarmCac.SpanSize].Span);
-                }
-                else
-                    dataLength = SwarmCac.SpanToLength(cac.Span.Span);
-
-                var response = httpContextAccessor.HttpContext!.Response;
-                response.Headers.AcceptRanges = "bytes"; //mirror the range-capable GET response
-                response.Headers.ExposeHeaders(HeaderNames.AcceptRanges);
-                response.ContentLength = (long)dataLength;
-                response.ContentType = BeehiveHttpConsts.ApplicationOctetStreamContentType;
-
-                return Results.Ok();
             });
 
         public Task<IResult> UploadBytesAsync(
