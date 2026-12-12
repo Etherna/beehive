@@ -46,6 +46,7 @@ namespace Etherna.Beehive.Services.Domain
         private readonly Mock<IRepository<PushingChunkRef, string>> chunkPushQueueMock = new();
         private readonly InMemoryBeehiveDb db = new();
         private readonly Mock<IPostageBatchService> postageBatchServiceMock = new();
+        private readonly Mock<IPushChunksSignaler> pushChunksSignalerMock = new();
         private readonly DataService service;
 
         // Constructor.
@@ -86,6 +87,7 @@ namespace Etherna.Beehive.Services.Domain
                 db.DbContext,
                 NullLogger<DataService>.Instance,
                 postageBatchServiceMock.Object,
+                pushChunksSignalerMock.Object,
                 new Mock<ISerializerModifierAccessor>().Object);
         }
 
@@ -227,6 +229,8 @@ namespace Etherna.Beehive.Services.Domain
                     createdBatches.Add(refs.ToArray());
                     return Task.CompletedTask;
                 });
+            pushChunksSignalerMock.Setup(s => s.Signal())
+                .Callback(() => dbEvents.Add("push signaled"));
 
             // Action.
             await service.UploadAsync(
@@ -258,13 +262,14 @@ namespace Etherna.Beehive.Services.Domain
             Assert.Equal(uploadedHashes.ToHashSet(), queuedRefs.Select(r => r.Hash).ToHashSet());
             Assert.All(queuedRefs, r => Assert.Equal(BatchId, r.BatchId));
             //the chunks leave the db context before the stamps and the refs are created, and so does each batch of
-            //refs before the next one: no creation compares again the models of the ones before it
+            //refs before the next one: no creation compares again the models of the ones before it. The push service
+            //is signaled as each batch of refs is queued, never before
             Assert.Equal(
                 [
                     "scope starts", "chunks", "scope ends",
                     "stamps",
-                    "scope starts", "refs", "scope ends",
-                    "scope starts", "refs", "scope ends"
+                    "scope starts", "refs", "scope ends", "push signaled",
+                    "scope starts", "refs", "scope ends", "push signaled"
                 ],
                 dbEvents);
         }

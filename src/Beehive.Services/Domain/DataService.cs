@@ -39,6 +39,7 @@ namespace Etherna.Beehive.Services.Domain
         IBeehiveDbContext dbContext,
         ILogger<DataService> logger,
         IPostageBatchService postageBatchService,
+        IPushChunksSignaler pushChunksSignaler,
         ISerializerModifierAccessor serializerModifierAccessor)
         : IDataService
     {
@@ -154,11 +155,14 @@ namespace Etherna.Beehive.Services.Domain
                 postageStampsCache.Select(s => s.ChunkHash).ToHashSet(),
                 postageStamper);
 
-            // Confirm chunk's push, in bounded batches. A failure leaves the batches before it in the queue: their
-            // chunks, stored and stamped, are pushed.
+            // Confirm chunk's push, in bounded batches, each signaled to the push service as soon as it is queued. A
+            // failure leaves the batches before it in the queue: their chunks, stored and stamped, are pushed.
             foreach (var refs in chunkRefs.Chunk(PushRefsCreationBatchSize))
+            {
                 using (dbContext.StartTransientModelsScope()) //the refs of a batch leave the db context with it
                     await dbContext.ChunkPushQueue.CreateAsync(refs);
+                pushChunksSignaler.Signal();
+            }
 
             // Update pin, if required.
             if (pin != null)

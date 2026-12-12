@@ -57,6 +57,7 @@ namespace Etherna.Beehive.Services
             services.AddSingleton<IBeeNodeLiveManager, BeeNodeLiveManager>();
             services.AddScoped<IDeprecatedChunkStores, DeprecatedChunkStores>();
             services.AddSingleton<IHangfireJobsMonitor, HangfireJobsMonitor>();
+            services.AddSingleton<IPushChunksSignaler, PushChunksSignaler>();
 
             // Tasks.
             services.AddTransient<ICashoutAllNodesChequesTask, CashoutAllNodesChequesTask>();
