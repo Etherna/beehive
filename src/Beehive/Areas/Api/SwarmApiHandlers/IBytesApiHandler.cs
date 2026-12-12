@@ -27,8 +27,6 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             RedundancyStrategy redundancyStrategy, 
             bool redundancyStrategyFallback);
 
-        Task<IResult> GetBytesHeadersAsync(SwarmReference reference);
-        
         Task<IResult> UploadBytesAsync(
             Stream dataStream,
             PostageBatchId batchId,

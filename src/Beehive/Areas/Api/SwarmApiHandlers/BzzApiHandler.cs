@@ -53,31 +53,132 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         ISerializerModifierAccessor serializerModifierAccessor)
         : IBzzApiHandler
     {
+        [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The chunk store is disposed with the response, which streams through it")]
         public Task<IResult> DownloadBzzAsync(
             string address,
             RedundancyLevel redundancyLevel,
             RedundancyStrategy redundancyStrategy,
             bool redundancyStrategyFallback) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, () =>
-                ReplyToBzzReadAsync(
-                    address,
-                    false,
-                    redundancyLevel,
-                    redundancyStrategy,
-                    redundancyStrategyFallback));
+            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
+            {
+                var httpContext = httpContextAccessor.HttpContext!;
 
-        public Task<IResult> GetBzzHeadersAsync(
-            string address,
-            RedundancyLevel redundancyLevel,
-            RedundancyStrategy redundancyStrategy,
-            bool redundancyStrategyFallback) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, () =>
-                ReplyToBzzReadAsync(
-                    address,
-                    true,
+                // Normalize address and redirect to it:
+                // - append '/' if address is only a hash, and a final slash is missing
+                var swarmAddress = SwarmAddress.FromString(address);
+                if (swarmAddress.ToString() != address)
+                    return NewPermanentRedirectResult(swarmAddress, httpContext.Request.QueryString);
+
+                // Decode manifest. The store lives as long as the response: the data stream of the content reads the
+                // chunks through it, and the store saves the ones read from the nodes, while the body is written.
+                var chunkStore = new BeehiveChunkStore(beeNodeLiveManager, dbContext, logger, serializerModifierAccessor);
+                httpContext.Response.RegisterForDisposeAsync(chunkStore);
+#pragma warning disable CA1849
+                var manifest = ReferencedMantarayManifest.BuildNew(
+                    swarmAddress.Reference,
+                    chunkStore,
                     redundancyLevel,
                     redundancyStrategy,
-                    redundancyStrategyFallback));
+                    redundancyStrategyFallback);
+#pragma warning restore CA1849
+
+                // Try to dereference feed manifest first.
+                var feedManifest = await feedService.TryDecodeFeedManifestAsync(manifest);
+                if (feedManifest != null)
+                {
+                    //dereference feed
+                    var feedChunk = await feedManifest.TryFindFeedChunkAtAsync(
+                        DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                        null,
+                        chunkStore,
+                        new Hasher());
+                    if (feedChunk == null)
+                        throw new KeyNotFoundException("Can't find feed updates");
+
+                    var resolvedChunk = await feedChunk.ResolveWrappedChunkAsync(new SwarmChunkBmt(), chunkStore);
+                    var wrappedChunk = resolvedChunk.Chunk;
+                    swarmAddress = new SwarmAddress(wrappedChunk.Hash, swarmAddress.Path);
+#pragma warning disable CA1849
+                    manifest = ReferencedMantarayManifest.BuildNew(
+                        wrappedChunk,
+                        wrappedChunk.Hash,
+                        chunkStore,
+                        redundancyLevel,
+                        redundancyStrategy,
+                        redundancyStrategyFallback);
+#pragma warning restore CA1849
+
+                    //report feed index and resolved version headers
+                    var feedIndex = feedChunk.Index;
+                    var binaryFeedIndex = feedIndex.MarshalBinary();
+                    httpContext.Response.Headers[SwarmHttpConsts.SwarmFeedIndexHeader] = binaryFeedIndex.ToArray().ToHex();
+                    httpContext.Response.Headers[SwarmHttpConsts.SwarmFeedResolvedVersionHeader] = resolvedChunk.Version.ToHeaderValue();
+                    httpContext.Response.Headers.ExposeHeaders(
+                        SwarmHttpConsts.SwarmFeedIndexHeader,
+                        SwarmHttpConsts.SwarmFeedResolvedVersionHeader);
+
+                    //report no cache headers
+                    httpContext.Response.Headers.SetNoCache();
+                }
+
+                // Serve content or redirect if required.
+                try
+                {
+                    // Get content chunk reference with metadata.
+                    var resourceInfo = await manifest.GetResourceInfoAsync(
+                        swarmAddress.Path,
+                        ManifestPathResolver.BrowserResolver);
+
+                    // Read metadata.
+                    if (!resourceInfo.Result.Metadata.TryGetValue(ManifestEntry.ContentTypeKey, out var mimeType))
+                        mimeType = FileContentTypeProvider.DefaultContentType;
+                    if (!resourceInfo.Result.Metadata.TryGetValue(ManifestEntry.FilenameKey, out var filename))
+                        filename = resourceInfo.Result.Reference.ToString();
+
+                    // Set custom headers.
+                    var contentDisposition = new ContentDisposition
+                    {
+                        FileName = filename,
+                        Inline = true
+                    };
+                    httpContext.Response.Headers.ContentDisposition = contentDisposition.ToString();
+                    httpContext.Response.Headers.ExposeHeaders(HeaderNames.ContentDisposition);
+
+                    // Return content. A HEAD takes this path too: the file result writes no body on HEAD, and answers
+                    // the headers, the preconditions and the ranges of the GET.
+                    var dataStream = await ChunkDataStream.BuildNewAsync(
+                        resourceInfo.Result.Reference,
+                        chunkStore,
+                        redundancyLevel,
+                        redundancyStrategy,
+                        redundancyStrategyFallback);
+
+                    //the error document answers not found, where neither the preconditions nor the ranges apply
+                    if (resourceInfo.IsFromErrorDoc)
+                    {
+                        httpContext.Response.StatusCode = StatusCodes.Status404NotFound;
+                        return Results.File(dataStream, contentType: mimeType);
+                    }
+
+                    //the file result answers the preconditions on the entity tag. Range processing emits non-safelisted
+                    //Accept-Ranges (and Content-Range on partial responses).
+                    httpContext.Response.Headers.ExposeHeaders(
+                        HeaderNames.AcceptRanges,
+                        HeaderNames.ContentRange,
+                        HeaderNames.ETag);
+                    return Results.File(
+                        dataStream,
+                        contentType: mimeType,
+                        entityTag: dataStream.Reference.ToEntityTag(),
+                        enableRangeProcessing: true);
+                }
+                catch (ManifestExplicitRedirectException e)
+                {
+                    // Permanent redirect.
+                    var redirectAddress = new SwarmAddress(swarmAddress.Reference, e.RedirectToPath);
+                    return NewPermanentRedirectResult(redirectAddress, httpContext.Request.QueryString);
+                }
+            });
 
         public Task<IResult> UploadBzzAsync(
             string? name,
@@ -193,6 +294,11 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                             cancellationToken)).Reference;
                     });
 
+                //tag the response with the reference of the content, as bee does
+                var responseHeaders = request.HttpContext.Response.Headers;
+                responseHeaders.ETag = reference.ToEntityTag().ToString();
+                responseHeaders.ExposeHeaders(HeaderNames.ETag);
+
                 return Results.Json(
                     new ChunkReferenceDto(reference),
                     CommonConsts.SwarmJsonSerializerOptions,
@@ -202,146 +308,5 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         // Helpers.
         private static IResult NewPermanentRedirectResult(SwarmAddress address, QueryString queryString) =>
             Results.Redirect("/bzz/" + address + queryString, permanent: true, preserveMethod: true);
-        
-        [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The chunk store is disposed with the response, which streams through it")]
-        private async Task<IResult> ReplyToBzzReadAsync(
-            string strAddress,
-            bool onlyHeaders,
-            RedundancyLevel redundancyLevel,
-            RedundancyStrategy redundancyStrategy, 
-            bool redundancyStrategyFallback)
-        {
-            var httpContext = httpContextAccessor.HttpContext!;
-            
-            // Normalize address and redirect to it:
-            // - append '/' if strAddress is only a hash, and a final slash is missing
-            var address = SwarmAddress.FromString(strAddress);
-            if (address.ToString() != strAddress)
-                return NewPermanentRedirectResult(address, httpContext.Request.QueryString);
-            
-            // Decode manifest. The store lives as long as the response: the data stream of a full content reads the
-            // chunks through it, and the store saves the ones read from the nodes, while the body is written.
-            var chunkStore = new BeehiveChunkStore(beeNodeLiveManager, dbContext, logger, serializerModifierAccessor);
-            httpContext.Response.RegisterForDisposeAsync(chunkStore);
-#pragma warning disable CA1849
-            var manifest = ReferencedMantarayManifest.BuildNew(
-                address.Reference,
-                chunkStore,
-                redundancyLevel,
-                redundancyStrategy,
-                redundancyStrategyFallback);
-#pragma warning restore CA1849
-            
-            // Try to dereference feed manifest first.
-            var feedManifest = await feedService.TryDecodeFeedManifestAsync(manifest);
-            if (feedManifest != null)
-            {
-                //dereference feed
-                var feedChunk = await feedManifest.TryFindFeedChunkAtAsync(
-                    DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                    null,
-                    chunkStore,
-                    new Hasher());
-                if (feedChunk == null)
-                    throw new KeyNotFoundException("Can't find feed updates");
-
-                var resolvedChunk = await feedChunk.ResolveWrappedChunkAsync(new SwarmChunkBmt(), chunkStore);
-                var wrappedChunk = resolvedChunk.Chunk;
-                address = new SwarmAddress(wrappedChunk.Hash, address.Path);
-#pragma warning disable CA1849
-                manifest = ReferencedMantarayManifest.BuildNew(
-                    wrappedChunk,
-                    wrappedChunk.Hash,
-                    chunkStore,
-                    redundancyLevel,
-                    redundancyStrategy,
-                    redundancyStrategyFallback);
-#pragma warning restore CA1849
-
-                //report feed index and resolved version headers
-                var feedIndex = feedChunk.Index;
-                var binaryFeedIndex = feedIndex.MarshalBinary();
-                httpContext.Response.Headers[SwarmHttpConsts.SwarmFeedIndexHeader] = binaryFeedIndex.ToArray().ToHex();
-                httpContext.Response.Headers[SwarmHttpConsts.SwarmFeedResolvedVersionHeader] = resolvedChunk.Version.ToHeaderValue();
-                httpContext.Response.Headers.ExposeHeaders(
-                    SwarmHttpConsts.SwarmFeedIndexHeader,
-                    SwarmHttpConsts.SwarmFeedResolvedVersionHeader);
-
-                //report no cache headers
-                httpContext.Response.Headers.SetNoCache();
-            }
-            
-            // Serve content or redirect if required.
-            try
-            {
-                // Get content chunk reference with metadata.
-                var resourceInfo = await manifest.GetResourceInfoAsync(
-                    address.Path,
-                    ManifestPathResolver.BrowserResolver);
-            
-                // Read metadata.
-                if (!resourceInfo.Result.Metadata.TryGetValue(ManifestEntry.ContentTypeKey, out var mimeType))
-                    mimeType = FileContentTypeProvider.DefaultContentType;
-                if (!resourceInfo.Result.Metadata.TryGetValue(ManifestEntry.FilenameKey, out var filename))
-                    filename = resourceInfo.Result.Reference.ToString();
-            
-                // Set custom headers.
-                var contentDisposition = new ContentDisposition
-                {
-                    FileName = filename,
-                    Inline = true
-                };
-                httpContext.Response.Headers.ContentDisposition = contentDisposition.ToString();
-                httpContext.Response.Headers.ExposeHeaders(HeaderNames.ContentDisposition);
-            
-                // Return result.
-                //if only headers
-                if (onlyHeaders)
-                {
-                    if (resourceInfo.IsFromErrorDoc)
-                        throw new KeyNotFoundException();// return new BeeNotFoundResult();
-                    
-                    var chunk = await chunkStore.GetAsync(resourceInfo.Result.Reference.Hash);
-                    if (chunk is not SwarmCac cac) //bzz content can only be read from cac
-                        throw new KeyNotFoundException();// return new BeeBadRequestResult();
-                    
-                    ulong dataLength;
-                    if (resourceInfo.Result.Reference.IsEncrypted)
-                    {
-                        ChunkEncrypter.DecryptChunk(
-                            cac,
-                            resourceInfo.Result.Reference.EncryptionKey!.Value,
-                            new Hasher(),
-                            out var decryptedSpanData);
-                        dataLength = SwarmCac.SpanToLength(decryptedSpanData[..SwarmCac.SpanSize].Span);
-                    }
-                    else
-                        dataLength = SwarmCac.SpanToLength(cac.Span.Span);
-                    
-                    httpContext.Response.ContentLength = (long)dataLength;
-                    httpContext.Response.ContentType = mimeType;
-                    return Results.Ok();
-                }
-
-                //if full content
-                var dataStream = await ChunkDataStream.BuildNewAsync(
-                    resourceInfo.Result.Reference,
-                    chunkStore,
-                    redundancyLevel,
-                    redundancyStrategy,
-                    redundancyStrategyFallback);
-
-                //range processing emits non-safelisted Accept-Ranges (and Content-Range on partial responses).
-                httpContext.Response.Headers.ExposeHeaders(HeaderNames.AcceptRanges, HeaderNames.ContentRange);
-                httpContext.Response.StatusCode = resourceInfo.IsFromErrorDoc ? 404 : 200;
-                return Results.File(dataStream, contentType: mimeType, enableRangeProcessing: true);
-            }
-            catch (ManifestExplicitRedirectException e)
-            {
-                // Permanent redirect.
-                var redirectAddress = new SwarmAddress(address.Reference, e.RedirectToPath);
-                return NewPermanentRedirectResult(redirectAddress, httpContext.Request.QueryString);
-            }
-        }
     }
 }

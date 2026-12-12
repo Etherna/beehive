@@ -26,12 +26,6 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             RedundancyStrategy redundancyStrategy,
             bool redundancyStrategyFallback);
 
-        Task<IResult> GetBzzHeadersAsync(
-            string address,
-            RedundancyLevel redundancyLevel,
-            RedundancyStrategy redundancyStrategy,
-            bool redundancyStrategyFallback);
-
         Task<IResult> UploadBzzAsync(
             string? name,
             PostageBatchId batchId,

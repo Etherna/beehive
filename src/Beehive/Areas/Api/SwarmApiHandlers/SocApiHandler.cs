@@ -77,9 +77,10 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                         soc.InnerChunk.GetFullPayloadToByteArray(),
                         contentType: BeehiveHttpConsts.ApplicationOctetStreamContentType);
 
-                //else return joined data
-                //range processing emits non-safelisted Accept-Ranges (and Content-Range on partial responses).
-                response.Headers.ExposeHeaders(HeaderNames.AcceptRanges, HeaderNames.ContentRange);
+                //else return joined data, tagged with the reference of the wrapped content as bee does: the file
+                //result answers the preconditions on the entity tag. Range processing emits non-safelisted
+                //Accept-Ranges (and Content-Range on partial responses).
+                response.Headers.ExposeHeaders(HeaderNames.AcceptRanges, HeaderNames.ContentRange, HeaderNames.ETag);
                 var dataStream = ChunkDataStream.BuildNew(
                     soc.InnerChunk,
                     chunkStore,
@@ -88,6 +89,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 return Results.File(
                     dataStream,
                     BeehiveHttpConsts.ApplicationOctetStreamContentType,
+                    entityTag: dataStream.Reference.ToEntityTag(),
                     enableRangeProcessing: true);
             });
 

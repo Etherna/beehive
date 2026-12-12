@@ -21,6 +21,7 @@ using Etherna.SwarmSdk.Models;
 using Etherna.SwarmSdk.Stores;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Net.Http.Headers;
 using Moq;
 using System.Linq;
 using System.Threading.Tasks;
@@ -36,6 +37,35 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         // Tests.
 
         [Fact]
+        public async Task ResolveAnswersNotModifiedToAClientHoldingTheWrappedContent()
+        {
+            // Setup.
+            //beehive holds a single owner chunk wrapping the root of a 10 KiB content and none of the other chunks, and
+            //no healthy node can be asked; the client holds the content tagged with its reference
+            var chunks = new MemoryChunkStore();
+            var (reference, _) = await HandlerTestEnvironment.NewContentAsync(10 * 1024, chunks);
+            var signer = new PrivateKeySigner(new EthPrivateKey(OwnerPrivateKey));
+            SwarmSocIdentifier id = new byte[SwarmSocIdentifier.IdentifierSize];
+            var soc = new SwarmSoc(id, signer.PublicAddress, (SwarmCac)chunks.AllChunks[reference.Hash]);
+            soc.Sign(signer, new Hasher());
+            var env = new HandlerTestEnvironment();
+            env.DbChunks.Add(HandlerTestEnvironment.DocumentOf(soc));
+            env.HttpContext.Request.Headers.IfNoneMatch = $"\"{reference}\"";
+            var handler = NewHandler(env);
+
+            // Action.
+            await env.ExecuteSwarmApiAsync(() => handler.ResolveSocAsync(signer.PublicAddress, id, false, RedundancyStrategy.None, false));
+
+            // Assert.
+            //the tag is the reference of the wrapped content, not the address of the single owner chunk
+            var response = env.HttpContext.Response;
+            Assert.Equal(StatusCodes.Status304NotModified, response.StatusCode);
+            Assert.Equal($"\"{reference}\"", response.Headers.ETag);
+            Assert.Contains(HeaderNames.ETag, response.Headers.AccessControlExposeHeaders.ToArray());
+            Assert.Empty(env.GetResponseBody());
+        }
+
+        [Fact]
         public async Task ResolveServesTheWrappedContentReadFromTheNodesWhileTheResponseIsWritten()
         {
             // Setup.
@@ -49,13 +79,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             soc.Sign(signer, new Hasher());
             var env = new HandlerTestEnvironment(HandlerTestEnvironment.NewAliveNode(nodeChunks));
             env.DbChunks.Add(HandlerTestEnvironment.DocumentOf(soc));
-            var handler = new SocApiHandler(
-                env.BeeNodeLiveManager,
-                new Mock<IDataService>().Object,
-                env.DbContext,
-                env.HttpContextAccessor,
-                NullLogger<SocApiHandler>.Instance,
-                new Mock<ISerializerModifierAccessor>().Object);
+            var handler = NewHandler(env);
 
             // Action.
             //the handler returns the file result, then the host writes the body: the chunks are read from the node now
@@ -69,5 +93,15 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 nodeChunks.AllChunks.Keys.Where(h => h != reference.Hash),
                 h => Assert.Contains(env.DbChunks, d => d.Id == h));
         }
+
+        // Helpers.
+        private static SocApiHandler NewHandler(HandlerTestEnvironment env) =>
+            new(
+                env.BeeNodeLiveManager,
+                new Mock<IDataService>().Object,
+                env.DbContext,
+                env.HttpContextAccessor,
+                NullLogger<SocApiHandler>.Instance,
+                new Mock<ISerializerModifierAccessor>().Object);
     }
 }

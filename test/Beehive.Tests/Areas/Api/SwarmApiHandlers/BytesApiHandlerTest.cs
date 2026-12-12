@@ -12,6 +12,7 @@
 // You should have received a copy of the GNU Affero General Public License along with Beehive.
 // If not, see <https://www.gnu.org/licenses/>.
 
+using Etherna.Beehive.Configs;
 using Etherna.Beehive.Helpers;
 using Etherna.Beehive.Services.Domain;
 using Etherna.Scrinium.Core.Serialization.Modifiers;
@@ -23,6 +24,7 @@ using Etherna.SwarmSdk.Models;
 using Etherna.SwarmSdk.Stores;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Net.Http.Headers;
 using Moq;
 using System;
 using System.Linq;
@@ -58,6 +60,30 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             var message = ReadErrorMessage(env);
             Assert.Contains(reference.Hash.ToString(), message, StringComparison.Ordinal);
             Assert.Contains(dataChunkHashes[0].ToString(), message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task DownloadAnswersNotModifiedToAClientHoldingTheContent()
+        {
+            // Setup.
+            //beehive holds the root chunk of a content, and no healthy node can be asked; the client holds the content
+            //tagged with its reference
+            var chunks = new MemoryChunkStore();
+            var (reference, _) = await HandlerTestEnvironment.NewContentAsync(10 * 1024, chunks);
+            var env = new HandlerTestEnvironment();
+            env.DbChunks.Add(HandlerTestEnvironment.DocumentOf(chunks.AllChunks[reference.Hash]));
+            env.HttpContext.Request.Headers.IfNoneMatch = $"\"{reference}\"";
+            var handler = NewHandler(env);
+
+            // Action.
+            await env.ExecuteSwarmApiAsync(() => handler.DownloadBytesAsync(reference, RedundancyLevel.None, RedundancyStrategy.None, false));
+
+            // Assert.
+            var response = env.HttpContext.Response;
+            Assert.Equal(StatusCodes.Status304NotModified, response.StatusCode);
+            Assert.Equal($"\"{reference}\"", response.Headers.ETag);
+            Assert.Contains(HeaderNames.ETag, response.Headers.AccessControlExposeHeaders.ToArray());
+            Assert.Empty(env.GetResponseBody());
         }
 
         [Fact]
@@ -153,6 +179,44 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             Assert.Equal(StatusCodes.Status200OK, env.HttpContext.Response.StatusCode);
             Assert.Equal(content, env.GetResponseBody());
             Assert.All(nodeChunks.AllChunks.Keys, h => Assert.Contains(env.DbChunks, d => d.Id == h)); //every chunk read from the node was saved
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task HeadAnswersTheHeadersOfTheDownloadWithoutReadingTheContent(bool encrypt)
+        {
+            // Setup.
+            //beehive holds the root chunk of a 10 KiB content and none of its data chunks, and no healthy node can be asked
+            var chunks = new MemoryChunkStore();
+            var content = RandomNumberGenerator.GetBytes(10 * 1024);
+            SwarmReference reference;
+            using (var hasherPipeline = HasherPipelineBuilder.BuildNewHasherPipeline(
+                       chunks,
+                       new FakePostageStamper(),
+                       RedundancyLevel.None,
+                       encrypt,
+                       0,
+                       null))
+                reference = await hasherPipeline.HashDataAsync(content, TestContext.Current.CancellationToken);
+            var env = new HandlerTestEnvironment();
+            env.DbChunks.Add(HandlerTestEnvironment.DocumentOf(chunks.AllChunks[reference.Hash]));
+            env.HttpContext.Request.Method = HttpMethods.Head;
+            var handler = NewHandler(env);
+
+            // Action.
+            await env.ExecuteSwarmApiAsync(() => handler.DownloadBytesAsync(reference, RedundancyLevel.None, RedundancyStrategy.None, false));
+
+            // Assert.
+            //the headers of the download, its length read from the root chunk, decrypted when the reference carries a
+            //key, and no body
+            var response = env.HttpContext.Response;
+            Assert.Equal(StatusCodes.Status200OK, response.StatusCode);
+            Assert.Equal(content.Length, response.ContentLength);
+            Assert.Equal(BeehiveHttpConsts.ApplicationOctetStreamContentType, response.ContentType);
+            Assert.Equal("bytes", response.Headers.AcceptRanges);
+            Assert.Equal($"\"{reference}\"", response.Headers.ETag);
+            Assert.Empty(env.GetResponseBody());
         }
 
         // Helpers.
