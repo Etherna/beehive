@@ -60,6 +60,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
         
         // Fields.
         private readonly Dictionary<PostageBatchId, DateTime> deferredBatches = []; //with the time each can be tried again
+        private PostageBatchId? lastTurnBatchId; //the round goes on with the batches after it
         private readonly int parallelism = options.Value.Parallelism >= 1 ?
             options.Value.Parallelism :
             throw new ArgumentOutOfRangeException(
@@ -127,7 +128,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
         }
 
         /// <summary>
-        /// Push to its owner node the queued chunks of the first postage batch free to be pushed
+        /// Push to its owner node a claim of the queued chunks of the postage batch in turn
         /// </summary>
         /// <returns>False when no chunk waits to be pushed</returns>
         internal async Task<bool> TryProcessWorkAsync(
@@ -142,29 +143,44 @@ namespace Etherna.Beehive.Services.Tasks.Background
             // Open the ambient context scrinium requires outside a request: the db operations of this cycle.
             using var dbExecutionContext = new DbExecutionContextHandler(dbContext);
 
-            // Search a postage batch with chunks to push, and lock it. The search only reads: a chunk ref is claimed
-            // under the lock of its batch, so the refs of a batch another instance is pushing stay as they are.
+            // Search the postage batch in turn, and lock it. The batches with chunks to push take turns, a claim
+            // each, in the order of their ids, which the index of the claims keeps, so the search reads the batches
+            // and not their refs: the first batch after the one of the last turn, and once past the last batch the
+            // round starts again from the first one. A batch queued meanwhile has its turn when the round reaches
+            // its id. The search only reads: a chunk ref is claimed under the lock of its batch, so the refs of a
+            // batch another instance is pushing stay as they are, and the round goes on past it.
             var now = DateTime.UtcNow;
             foreach (var deferredBatchId in deferredBatches.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
                 deferredBatches.Remove(deferredBatchId);
             List<PostageBatchId> skipBatchIds = [.. deferredBatches.Keys];
+            var roundCursor = lastTurnBatchId;
             PostageBatchId batchId = default;
             IResourceLockLease? lockLease = null;
             while (lockLease == null)
             {
                 var retryBefore = DateTime.UtcNow - retryChunkAfter;
                 var nextBatchIds = await dbContext.ChunkPushQueue.QueryElementsAsync(chunkRefs =>
-                    chunkRefs.Where(r =>
+                    (roundCursor is { } cursor ? chunkRefs.Where(r => r.BatchId.CompareTo(cursor) > 0) : chunkRefs)
+                        .Where(r =>
                             !skipBatchIds.Contains(r.BatchId) &&
                             r.PushedDateTime == null &&
                             (r.HandledDateTime == null || r.HandledDateTime <= retryBefore) &&
                             r.FailedAttempts < MaxFailedAttempts)
-                        .OrderBy(r => r.CreationDateTime)
+                        .OrderBy(r => r.BatchId)
                         .Select(r => r.BatchId)
                         .Take(1)
                         .ToListAsync(cancellationToken: cancellationToken));
                 if (nextBatchIds.Count == 0)
                 {
+                    // No batch after the one of the last turn has chunks to push, or the ones that have are held by
+                    // another instance: the round starts again from the first batch, rather than leaving this
+                    // instance idle while chunks wait.
+                    if (roundCursor is not null)
+                    {
+                        roundCursor = null;
+                        continue;
+                    }
+
                     logger.NoChunksToPush();
                     return false;
                 }
@@ -175,6 +191,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 if (lockLease is null)
                     skipBatchIds.Add(batchId);
             }
+            lastTurnBatchId = batchId;
 
             await using (lockLease)
             {
@@ -194,9 +211,8 @@ namespace Etherna.Beehive.Services.Tasks.Background
                     return true;
                 }
 
-                // Push the chunks enqueued with the postage batch, a claim after the other, until one says the batch
-                // can't go on. This helps to reduce the postage batch lookup on the owner node.
-                while (await TryPushNextChunksAsync(batchId, chunkStore, dbContext, ownerNode, cancellationToken)) { }
+                // Push a claim of the chunks of the batch: the next one waits for its next turn.
+                await PushNextChunksAsync(batchId, chunkStore, dbContext, ownerNode, cancellationToken);
 
                 return true;
             }
@@ -261,8 +277,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
         /// Claim the next queued chunks of a postage batch and push them to its owner node, a bounded number of them
         /// at the same time. The db is asked for the claim as a whole: its chunk refs, its chunks, its outcome
         /// </summary>
-        /// <returns>False when the postage batch has no chunk left to push, or can't be pushed further in this cycle</returns>
-        private async Task<bool> TryPushNextChunksAsync(
+        private async Task PushNextChunksAsync(
             PostageBatchId batchId,
             BeehiveChunkStore chunkStore,
             IBeehiveDbContext dbContext,
@@ -274,15 +289,17 @@ namespace Etherna.Beehive.Services.Tasks.Background
             {
                 logger.PostageBatchPushesDeferredOnNodeIsolated(batchId, ownerNode.Id);
                 deferredBatches[batchId] = DateTime.UtcNow + RetryBatchAfter;
-                return false;
+                return;
             }
 
             // The chunk refs and the chunks read for a claim leave the db context with it.
             using var transientModels = dbContext.StartTransientModelsScope();
 
-            // Claim the next chunk refs of the batch, the oldest first. An update can't be limited to a number of
+            // Claim the next chunk refs of the batch: its single owner chunks first, so a feed update doesn't wait
+            // behind the content queued before it, then the oldest. An update can't be limited to a number of
             // documents, nor tells which ones it took: the refs to claim are searched, claimed with the time of the
-            // claim, and read back by it. A ref another pusher of the batch claimed meanwhile is not among them.
+            // claim, and read back by it, in the same order, the order of their pushes. A ref another pusher of the
+            // batch claimed meanwhile is not among them.
             var claimTime = DateTime.UtcNow;
             var retryBefore = claimTime - retryChunkAfter;
             var claimableRefIds = await dbContext.ChunkPushQueue.QueryElementsAsync(chunkRefs =>
@@ -291,12 +308,13 @@ namespace Etherna.Beehive.Services.Tasks.Background
                         r.PushedDateTime == null &&
                         (r.HandledDateTime == null || r.HandledDateTime <= retryBefore) &&
                         r.FailedAttempts < MaxFailedAttempts)
-                    .OrderBy(r => r.CreationDateTime)
+                    .OrderByDescending(r => r.IsSoc)
+                    .ThenBy(r => r.CreationDateTime)
                     .Take(parallelism * ClaimedChunksPerParallelPush)
                     .Select(r => r.Id)
                     .ToListAsync(cancellationToken));
             if (claimableRefIds.Count == 0)
-                return false;
+                return;
             await dbContext.ChunkPushQueue.UpdateManyAsync(
                 r => claimableRefIds.Contains(r.Id) &&
                      r.PushedDateTime == null &&
@@ -305,7 +323,8 @@ namespace Etherna.Beehive.Services.Tasks.Background
                 cancellationToken: cancellationToken);
             var claimedRefs = await dbContext.ChunkPushQueue.QueryElementsAsync(chunkRefs =>
                 chunkRefs.Where(r => claimableRefIds.Contains(r.Id) && r.HandledDateTime == claimTime)
-                    .OrderBy(r => r.CreationDateTime)
+                    .OrderByDescending(r => r.IsSoc)
+                    .ThenBy(r => r.CreationDateTime)
                     .ToListAsync(cancellationToken));
 
             ConcurrentBag<string> failedRefIds = []; //of the chunks that failed on their own
@@ -472,11 +491,11 @@ namespace Etherna.Beehive.Services.Tasks.Background
                         cancellationToken: CancellationToken.None);
             }
 
-            // The batch goes on with its next claim when every chunk of this one was pushed, or failed on its own.
-            // A claim that freed chunk refs is the last of its cycle, and its batch waits before it is tried again:
-            // whatever freed them, this instance doesn't claim them again at once.
+            // The batch keeps its turns when every chunk of this claim was pushed, or failed on its own. A claim that
+            // freed chunk refs defers its batch, which waits before it is tried again: whatever freed them, this
+            // instance doesn't claim them again at its next turn.
             if (freedRefIds.Length == 0)
-                return true;
+                return;
 
             if (isBatchNotFound)
             {
@@ -493,8 +512,6 @@ namespace Etherna.Beehive.Services.Tasks.Background
             }
             else
                 deferredBatches[batchId] = DateTime.UtcNow + RetryBatchAfter;
-
-            return false;
         }
     }
 }

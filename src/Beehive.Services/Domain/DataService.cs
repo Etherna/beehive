@@ -49,9 +49,9 @@ namespace Etherna.Beehive.Services.Domain
         /// </summary>
         /// <remarks>
         /// The refs of an upload carry the same batch id: created in one transaction they pile up, uncommitted, at
-        /// one point of the index on it. Past about 32,500 of them MongoDB rewrites their page at every insert,
-        /// without being able to evict it, and aborts the transaction at its 60 seconds of life. Only a batch id
-        /// sorting after every other in the queue is spared: its page splits in memory.
+        /// one point of the index of the claims, which opens with it. Past a number of them (about 32,500, measured
+        /// with an index on the batch id alone) MongoDB rewrites their page at every insert, without being able to
+        /// evict it, and aborts the transaction at its 60 seconds of life.
         /// </remarks>
         public const int PushRefsCreationBatchSize = 5000;
 
@@ -129,7 +129,7 @@ namespace Etherna.Beehive.Services.Domain
                     {
                         if (pin != null)
                             c.AddPin(pin);
-                        chunkRefs.Add(new(c.Id, batchId));
+                        chunkRefs.Add(new(c.Id, batchId, c.IsSoc));
                     }))
             {
                 //create and store chunks: the chunking stops at its next chunk once the lease is lost

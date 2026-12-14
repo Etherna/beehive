@@ -19,7 +19,9 @@ using Etherna.Beehive.Services.Utilities;
 using Etherna.MongoDB.Driver;
 using Etherna.Scrinium.Core.Repositories;
 using Etherna.Scrinium.Core.Serialization.Modifiers;
+using Etherna.SwarmSdk.Hashing;
 using Etherna.SwarmSdk.Hashing.Postage;
+using Etherna.SwarmSdk.Hashing.Signer;
 using Etherna.SwarmSdk.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -38,6 +40,7 @@ namespace Etherna.Beehive.Services.Domain
     {
         // Consts.
         private const string NodeId = "nodeA";
+        private const string PrivateKeyHex = "0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d";
         private static readonly PostageBatchId BatchId = "aa00000000000000000000000000000000000000000000000000000000000001";
         private static readonly PostageBatchId UnknownBatchId = "aa00000000000000000000000000000000000000000000000000000000000002";
 
@@ -192,6 +195,40 @@ namespace Etherna.Beehive.Services.Domain
             Assert.False(pin.IsProcessed);
             db.DbContextMock.Verify(c => c.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
             Assert.True(Assert.Single(batchLeases).IsReleased);
+        }
+
+        [Fact]
+        public async Task UploadQueuesItsSingleOwnerChunksAsSuch()
+        {
+            // Setup.
+            List<PushingChunkRef> queuedRefs = [];
+            chunkPushQueueMock.Setup(r => r.CreateAsync(It.IsAny<IEnumerable<PushingChunkRef>>(), It.IsAny<CancellationToken>()))
+                .Callback((IEnumerable<PushingChunkRef> refs, CancellationToken _) => queuedRefs.AddRange(refs))
+                .Returns(Task.CompletedTask);
+            var signer = new PrivateKeySigner(new EthPrivateKey(PrivateKeyHex));
+            var spanData = SwarmCac.BuildFromData(SwarmHash.Zero, Enumerable.Range(0, 42).Select(i => (byte)i).ToArray()).SpanData;
+            var cac = new SwarmCac(new SwarmChunkBmt().Hash(spanData), spanData);
+            SwarmSocIdentifier identifier = Enumerable.Range(0, SwarmSocIdentifier.IdentifierSize).Select(i => (byte)i).ToArray();
+            var soc = new SwarmSoc(identifier, signer.PublicAddress, cac); //a feed update, wrapping the content chunk
+            soc.Sign(signer, new Hasher());
+
+            // Action.
+            await service.UploadAsync(
+                BatchId,
+                null,
+                false,
+                false,
+                async (chunkStore, _, cancellationToken) =>
+                {
+                    await chunkStore.AddAsync(cac, cancellationToken);
+                    await chunkStore.AddAsync(soc, cancellationToken);
+                    return new SwarmReference(soc.Hash, null);
+                });
+
+            // Assert.
+            Assert.Equal(
+                new Dictionary<SwarmHash, bool> { [cac.Hash] = false, [soc.Hash] = true },
+                queuedRefs.ToDictionary(r => r.Hash, r => r.IsSoc));
         }
 
         [Fact]
