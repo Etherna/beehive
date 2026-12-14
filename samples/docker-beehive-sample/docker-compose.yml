@@ -1,33 +1,54 @@
-version: "3.8"
 services:
 
   beehive:
-    image: etherna/beehive:latest
+    image: etherna/beehive:v0.4
     stop_grace_period: 60s   # beehive cancels its running jobs on stop: let its shutdown (up to 30s) finish before the kill, docker's default is 10s
     environment:
-      - ConnectionStrings__BeehiveDb=mongodb://mongo/beehive                        # application db
-      - ConnectionStrings__DataProtectionDb=mongodb://mongo/beehiveDataProtection   # system db
-      - ConnectionStrings__HangfireDb=mongodb://mongo/beehiveHangfire               # async worker db
-    networks:
-      - mongo-net
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__BeehiveDb: mongodb://mongo:27017/beehive?replicaSet=rs0
+      ConnectionStrings__HangfireDb: mongodb://mongo:27017/beehiveHangfire?replicaSet=rs0
+      Elastic__Urls__0: http://elasticsearch:9200
     ports:
-      - 1633:1633
+      - 127.0.0.1:1633:1633   # this machine only: beehive authenticates nobody
+    depends_on:
+      mongo:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
     restart: unless-stopped
 
   mongo:
-    hostname: mongo
-    image: mongo:5.0
+    image: mongo:8.0
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    healthcheck:   # initiates the single-member replica set, healthy once it is the primary
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "try { rs.status() } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongo:27017' }] }) } if (!db.hello().isWritablePrimary) quit(1)"
+      interval: 5s
+      start_period: 10s
     volumes:
       - mongo-configdb:/data/configdb
       - mongo-db:/data/db
-    networks:
-      - mongo-net
     restart: unless-stopped
-    entrypoint: [ "/usr/bin/mongod", "--bind_ip_all" ]
 
-networks:
-  mongo-net:
-  
+  elasticsearch:
+    image: elasticsearch:9.5.7
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=1s'"]
+      interval: 5s
+      start_period: 120s
+    volumes:
+      - elasticsearch-data:/usr/share/elasticsearch/data
+    restart: unless-stopped
+
 volumes:
+  elasticsearch-data:
   mongo-configdb:
   mongo-db:
