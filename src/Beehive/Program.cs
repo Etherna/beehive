@@ -207,7 +207,7 @@ namespace Etherna.Beehive
 
                 options.AddSchemaTransformer<SwarmModelsSchemaTransformer>();
             });
-            services.AddRazorPages();
+            services.AddBeehivePages();
             services.ConfigureHttpJsonOptions(options =>
             {
                 options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower));
