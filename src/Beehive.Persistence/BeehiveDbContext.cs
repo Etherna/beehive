@@ -68,10 +68,13 @@ namespace Etherna.Beehive.Persistence
             {
                 IndexBuilders =
                 [
-                    //the waiting refs of a batch by age: a claim reads the ones it takes, not the queue of the batch
+                    //the waiting refs of a batch, its single owner chunks first, then by age: a claim reads the ones it
+                    //takes, not the queue of the batch, and the search of the batch in turn reads the batches in the
+                    //order of their ids, not their refs
                     (Builders<PushingChunkRef>.IndexKeys
                             .Ascending(r => r.BatchId)
                             .Ascending(r => r.PushedDateTime)
+                            .Descending(r => r.IsSoc)
                             .Ascending(r => r.CreationDateTime),
                         new CreateIndexOptions<PushingChunkRef>()),
                     (Builders<PushingChunkRef>.IndexKeys.Ascending(r => r.FailedAttempts), new CreateIndexOptions<PushingChunkRef>()),

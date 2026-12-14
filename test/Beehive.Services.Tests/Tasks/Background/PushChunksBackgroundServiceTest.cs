@@ -49,6 +49,8 @@ namespace Etherna.Beehive.Services.Tasks.Background
         // Consts.
         private static readonly PostageBatchId BatchA = "aa00000000000000000000000000000000000000000000000000000000000001";
         private static readonly PostageBatchId BatchB = "bb00000000000000000000000000000000000000000000000000000000000002";
+        private static readonly PostageBatchId BatchC = "cc00000000000000000000000000000000000000000000000000000000000003";
+        private const int ClaimSize = PushChunksBackgroundService.ClaimedChunksPerParallelPush; //at one push at a time
         private static readonly DateTime FirstQueuedTime = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         private const string PrivateKeyHex = "0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d";
 
@@ -114,6 +116,7 @@ namespace Etherna.Beehive.Services.Tasks.Background
             // The nodes: each takes a chunk, or throws the failure a test gave it. More than one push can reach a node
             // at the same time.
             foreach (var node in new[] { nodeA, nodeB })
+            {
                 node.ClientMock.Setup(c => c.UploadChunkAsync(
                         It.IsAny<SwarmCac>(),
                         It.IsAny<PostageBatchId?>(),
@@ -133,22 +136,24 @@ namespace Etherna.Beehive.Services.Tasks.Background
                             pushedHashes.Add(chunk.Hash);
                         return chunk.Hash;
                     });
-            nodeA.ClientMock.Setup(c => c.UploadSocAsync(
-                    It.IsAny<SwarmSoc>(),
-                    It.IsAny<PostageBatchId?>(),
-                    It.IsAny<PostageStamp?>(),
-                    It.IsAny<TagId?>(),
-                    It.IsAny<bool>(),
-                    It.IsAny<bool?>(),
-                    It.IsAny<CancellationToken>()))
-                .Returns((SwarmSoc soc, PostageBatchId? _, PostageStamp? _, TagId? _, bool _, bool? _, CancellationToken _) =>
-                {
-                    lock (pushedHashes)
-                        pushedHashes.Add(soc.Hash);
-                    return Task.FromResult(soc.Hash);
-                });
+                node.ClientMock.Setup(c => c.UploadSocAsync(
+                        It.IsAny<SwarmSoc>(),
+                        It.IsAny<PostageBatchId?>(),
+                        It.IsAny<PostageStamp?>(),
+                        It.IsAny<TagId?>(),
+                        It.IsAny<bool>(),
+                        It.IsAny<bool?>(),
+                        It.IsAny<CancellationToken>()))
+                    .Returns((SwarmSoc soc, PostageBatchId? _, PostageStamp? _, TagId? _, bool _, bool? _, CancellationToken _) =>
+                    {
+                        lock (pushedHashes)
+                            pushedHashes.Add(soc.Hash);
+                        return Task.FromResult(soc.Hash);
+                    });
+            }
             ownerNodes[BatchA] = nodeA.Instance;
             ownerNodes[BatchB] = nodeB.Instance;
+            ownerNodes[BatchC] = nodeA.Instance;
             beeNodeLiveManagerMock.Setup(m => m.AllNodes).Returns(() => [nodeA.Instance, nodeB.Instance]);
 
             // The batches: locked when another instance holds them, each owned by its node.
@@ -228,6 +233,23 @@ namespace Etherna.Beehive.Services.Tasks.Background
             Assert.Equal([second.Hash, third.Hash], pushedHashes); //in the same cycle
             Assert.Equal([refused], Waiting);
             Assert.Equal(1, refused.FailedAttempts);
+        }
+
+        [Fact]
+        public async Task ComesBackAtItsNextRoundToABatchAnotherInstanceHeld()
+        {
+            var first = Enqueue(BatchA, 1);
+            var second = Enqueue(BatchB, 2);
+            var third = Enqueue(BatchC, 3);
+            lockedBatches.Add(BatchA);
+
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None)); //the first batch is held: passed
+            lockedBatches.Remove(BatchA); //and then released
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None));
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None));
+
+            Assert.Equal([second.Hash, third.Hash, first.Hash], pushedHashes); //the round goes on, then starts again
+            Assert.Empty(Waiting);
         }
 
         [Fact]
@@ -540,6 +562,26 @@ namespace Etherna.Beehive.Services.Tasks.Background
         }
 
         [Fact]
+        public async Task PushesAClaimOfEachBatchInTurn()
+        {
+            //the batches take turns in the order of their ids, whenever their chunks were queued
+            var queuedFirst = Enumerable.Range(0, 2 * ClaimSize).Select(seed => Enqueue(BatchB, (byte)seed)).ToArray();
+            var queuedLater = Enumerable.Range(100, 2 * ClaimSize).Select(seed => Enqueue(BatchA, (byte)seed)).ToArray();
+
+            while (await service.TryProcessWorkAsync(CancellationToken.None)) { }
+
+            Assert.Equal(
+                [
+                    .. queuedLater[..ClaimSize].Select(r => r.Hash),
+                    .. queuedFirst[..ClaimSize].Select(r => r.Hash),
+                    .. queuedLater[ClaimSize..].Select(r => r.Hash),
+                    .. queuedFirst[ClaimSize..].Select(r => r.Hash)
+                ],
+                pushedHashes);
+            Assert.Empty(Waiting);
+        }
+
+        [Fact]
         public async Task PushesADeferredBatchAgainOnceItsRetryTimeIsPast()
         {
             var waiting = Enqueue(BatchA, 1);
@@ -567,19 +609,32 @@ namespace Etherna.Beehive.Services.Tasks.Background
         [Fact]
         public async Task PushesASingleOwnerChunk()
         {
-            var signer = new PrivateKeySigner(new EthPrivateKey(PrivateKeyHex));
-            var spanData = SwarmCac.BuildFromData(SwarmHash.Zero, Enumerable.Range(0, 42).Select(i => (byte)i).ToArray()).SpanData;
-            SwarmSocIdentifier identifier = Enumerable.Range(0, SwarmSocIdentifier.IdentifierSize).Select(i => (byte)i).ToArray();
-            var soc = new SwarmSoc(identifier, signer.PublicAddress, new SwarmCac(new SwarmChunkBmt().Hash(spanData), spanData));
-            soc.Sign(signer, new Hasher());
-            db.AddChunk(new Chunk(soc.Hash, soc.GetFullPayload(), true));
-            var socRef = new PushingChunkRef(soc.Hash, BatchA);
-            ReflectionHelper.SetValue(socRef, r => r.Id, "ref-soc");
-            queue.Add(socRef);
+            var soc = EnqueueSoc(BatchA, 1);
 
             Assert.True(await service.TryProcessWorkAsync(CancellationToken.None));
 
             Assert.Equal([soc.Hash], pushedHashes);
+            Assert.Empty(Waiting);
+        }
+
+        [Fact]
+        public async Task PushesASingleOwnerChunkOfAnotherBatchRightAfterTheClaimInProgress()
+        {
+            //an upload of three claims, and a feed update on another batch while the first claim is pushed
+            var upload = Enumerable.Range(0, 3 * ClaimSize).Select(seed => Enqueue(BatchA, (byte)seed)).ToArray();
+            PushingChunkRef? feedUpdate = null;
+            onPush = () =>
+            {
+                onPush = null;
+                feedUpdate = EnqueueSoc(BatchB, 100);
+            };
+
+            while (await service.TryProcessWorkAsync(CancellationToken.None)) { }
+
+            Assert.NotNull(feedUpdate);
+            Assert.Equal(
+                [.. upload[..ClaimSize].Select(r => r.Hash), feedUpdate.Hash, .. upload[ClaimSize..].Select(r => r.Hash)],
+                pushedHashes); //not behind the whole upload
             Assert.Empty(Waiting);
         }
 
@@ -633,8 +688,8 @@ namespace Etherna.Beehive.Services.Tasks.Background
         public async Task PushesTheChunksOfAClaimAtTheSameTimeUpToTheParallelism()
         {
             const int Parallelism = 3;
-            const int ClaimSize = Parallelism * PushChunksBackgroundService.ClaimedChunksPerParallelPush;
-            var chunkRefs = Enumerable.Range(1, ClaimSize + 5).Select(seed => Enqueue(BatchA, (byte)seed)).ToArray();
+            const int ParallelClaimSize = Parallelism * PushChunksBackgroundService.ClaimedChunksPerParallelPush;
+            var chunkRefs = Enumerable.Range(1, ParallelClaimSize + 5).Select(seed => Enqueue(BatchA, (byte)seed)).ToArray();
             using var parallelService = NewService(Parallelism);
             var heldPushes = new HeldPushes(Parallelism);
             onPushAsync = heldPushes.HoldAsync;
@@ -647,10 +702,23 @@ namespace Etherna.Beehive.Services.Tasks.Background
 
             Assert.True(areAllHeld); //as many pushes at the same time as the parallelism
             Assert.Equal(Parallelism, heldPushes.MaxHeld); //and never more
-            Assert.Equal(chunkRefs[..ClaimSize], claimedWhileHeld); //a claim at a time, of the oldest chunk refs
-            Assert.Equal(chunkRefs.Length, pushedHashes.Count);
-            Assert.Equal(chunkRefs.Select(r => r.Hash).ToHashSet(), pushedHashes.ToHashSet()); //every chunk, once
-            Assert.Empty(Waiting);
+            Assert.Equal(chunkRefs[..ParallelClaimSize], claimedWhileHeld); //a claim, of the oldest chunk refs
+            Assert.Equal(ParallelClaimSize, pushedHashes.Count);
+            Assert.Equal(chunkRefs[..ParallelClaimSize].Select(r => r.Hash).ToHashSet(), pushedHashes.ToHashSet()); //once each
+            Assert.Equal(chunkRefs[ParallelClaimSize..], Waiting); //the next claim of the batch waits for its next turn
+        }
+
+        [Fact]
+        public async Task PushesTheSingleOwnerChunksOfABatchBeforeItsOtherChunks()
+        {
+            //a content of two claims, then a feed update on the same batch
+            var content = Enumerable.Range(0, 2 * ClaimSize).Select(seed => Enqueue(BatchA, (byte)seed)).ToArray();
+            var feedUpdate = EnqueueSoc(BatchA, 100);
+
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None));
+
+            Assert.Equal([feedUpdate.Hash, .. content[..(ClaimSize - 1)].Select(r => r.Hash)], pushedHashes); //at the head of the first claim
+            Assert.Equal(content[(ClaimSize - 1)..], Waiting);
         }
 
         [Fact]
@@ -705,6 +773,20 @@ namespace Etherna.Beehive.Services.Tasks.Background
             var exception = Assert.Throws<ArgumentOutOfRangeException>(() => NewService(parallelism).Dispose());
 
             Assert.Contains("PushChunks:Parallelism", exception.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task StartsANewRoundWhenTheBatchesLeftInItAreHeldByAnotherInstance()
+        {
+            var own = Enumerable.Range(0, 2 * ClaimSize).Select(seed => Enqueue(BatchA, (byte)seed)).ToArray();
+            var held = Enqueue(BatchB, 100);
+            lockedBatches.Add(BatchB);
+
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None)); //the turn of the first batch
+            Assert.True(await service.TryProcessWorkAsync(CancellationToken.None)); //the second is held: not idle
+
+            Assert.Equal(own.Select(r => r.Hash), pushedHashes);
+            Assert.Equal([held], Waiting);
         }
 
         [Fact]
@@ -768,12 +850,36 @@ namespace Etherna.Beehive.Services.Tasks.Background
             var chunk = new SwarmCac(new SwarmChunkBmt().Hash(spanData), spanData);
             db.AddChunk(new Chunk(chunk.Hash, chunk.GetFullPayload(), false));
 
-            var chunkRef = new PushingChunkRef(chunk.Hash, batchId);
-            ReflectionHelper.SetValue(chunkRef, r => r.Id, $"ref-{queue.Count}");
-            ReflectionHelper.SetValue(chunkRef, r => r.CreationDateTime, FirstQueuedTime.AddSeconds(queue.Count));
+            var chunkRef = new PushingChunkRef(chunk.Hash, batchId, false);
             ReflectionHelper.SetValue(chunkRef, r => r.FailedAttempts, failedAttempts);
             ReflectionHelper.SetValue(chunkRef, r => r.HandledDateTime, handledDateTime);
             ReflectionHelper.SetValue(chunkRef, r => r.PushedDateTime, pushedDateTime);
+            return AddToQueue(chunkRef);
+        }
+
+        /// <summary>
+        /// Queue a single owner chunk beehive holds, as a feed update, after the ones already queued
+        /// </summary>
+        private PushingChunkRef EnqueueSoc(PostageBatchId batchId, byte seed)
+        {
+            var signer = new PrivateKeySigner(new EthPrivateKey(PrivateKeyHex));
+            var spanData = SwarmCac.BuildFromData(
+                SwarmHash.Zero, Enumerable.Range(0, 42).Select(i => (byte)(i + seed)).ToArray()).SpanData;
+            SwarmSocIdentifier identifier = Enumerable.Range(0, SwarmSocIdentifier.IdentifierSize).Select(i => (byte)(i + seed)).ToArray();
+            var soc = new SwarmSoc(identifier, signer.PublicAddress, new SwarmCac(new SwarmChunkBmt().Hash(spanData), spanData));
+            soc.Sign(signer, new Hasher());
+            db.AddChunk(new Chunk(soc.Hash, soc.GetFullPayload(), true));
+
+            return AddToQueue(new PushingChunkRef(soc.Hash, batchId, true));
+        }
+
+        /// <summary>
+        /// Add a chunk ref to the queue, after the ones already queued
+        /// </summary>
+        private PushingChunkRef AddToQueue(PushingChunkRef chunkRef)
+        {
+            ReflectionHelper.SetValue(chunkRef, r => r.Id, $"ref-{queue.Count}");
+            ReflectionHelper.SetValue(chunkRef, r => r.CreationDateTime, FirstQueuedTime.AddSeconds(queue.Count));
             queue.Add(chunkRef);
 
             return chunkRef;

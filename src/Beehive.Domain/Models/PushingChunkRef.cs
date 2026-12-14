@@ -20,10 +20,11 @@ namespace Etherna.Beehive.Domain.Models
     public class PushingChunkRef : EntityModelBase<string>
     {
         // Constructors.
-        public PushingChunkRef(SwarmHash hash, PostageBatchId batchId)
+        public PushingChunkRef(SwarmHash hash, PostageBatchId batchId, bool isSoc)
         {
             Hash = hash;
             BatchId = batchId;
+            IsSoc = isSoc;
         }
 #pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider declaring as nullable.
         protected PushingChunkRef() { }
@@ -34,6 +35,12 @@ namespace Etherna.Beehive.Domain.Models
         public virtual int FailedAttempts { get; protected set; }
         public virtual DateTime? HandledDateTime { get; protected set; }
         public virtual SwarmHash Hash { get; protected set; }
+
+        /// <summary>
+        /// Whether the chunk is a single owner chunk, as a feed update is: a claim of its batch takes it before the
+        /// content chunks, so it doesn't wait behind the content queued before it
+        /// </summary>
+        public virtual bool IsSoc { get; protected set; }
 
         /// <summary>
         /// When the chunk was pushed to the owner node of its batch: null while it waits to be pushed. A pushed ref is
