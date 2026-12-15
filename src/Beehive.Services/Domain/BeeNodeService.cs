@@ -16,7 +16,6 @@ using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services.Extensions;
 using Etherna.Beehive.Services.Utilities;
-using Etherna.Beehive.Services.Utilities.Models;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Threading.Tasks;
@@ -47,13 +46,6 @@ namespace Etherna.Beehive.Services.Domain
             await dbContext.BeeNodes.DeleteAsync(nodeId); //its live instance is removed on the deleted event
 
             logger.NodeRemoved(nodeId);
-        }
-
-        public async Task<BeeNode> SelectRandomHealthyNodeAsync()
-        {
-            var instance = await beeNodeLiveManager.TrySelectHealthyNodeAsync(BeeNodeSelectionMode.Random) ??
-                throw new InvalidOperationException("Can't select a valid healthy node");
-            return await dbContext.BeeNodes.FindOneAsync(instance.Id);
         }
 
         public async Task UpdateNodeAsync(string nodeId, Uri connectionString, bool isBatchCreationEnabled)

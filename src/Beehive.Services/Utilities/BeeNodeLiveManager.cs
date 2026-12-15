@@ -12,6 +12,7 @@
 // You should have received a copy of the GNU Affero General Public License along with Beehive.
 // If not, see <https://www.gnu.org/licenses/>.
 
+using Etherna.Beehive.Domain.Exceptions;
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services.Extensions;
@@ -145,21 +146,12 @@ namespace Etherna.Beehive.Services.Utilities
             }
         }
 
-        public async Task<BeeNodeLiveInstance> SelectHealthyNodeAsync(
-            BeeNodeSelectionMode mode = BeeNodeSelectionMode.RoundRobin,
-            string? selectionContext = null,
-            Func<BeeNodeLiveInstance, Task<bool>>? isValidPredicate = null)
-        {
-            var node = await TrySelectHealthyNodeAsync(mode, selectionContext, isValidPredicate);
-            return node ?? throw new InvalidOperationException();
-        }
-
         public BeeNodeLiveInstance SelectNearestHealthyNode(SwarmHash hash)
         {
             // Select the closest healthy node.
             var healthyNodes = HealthyNodes.Where(n => n.Status.Addresses != null).ToArray();
             if (healthyNodes.Length == 0)
-                throw new InvalidOperationException("No healthy nodes found.");
+                throw new BeeNodeUnavailableException("No node can read the chunk: every node is not alive, or its overlay address is not known yet");
             
             var closest = healthyNodes[0];
             for (var i = 1; i < healthyNodes.Length; i++)

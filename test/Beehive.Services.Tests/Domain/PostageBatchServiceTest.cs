@@ -152,7 +152,7 @@ namespace Etherna.Beehive.Services.Domain
             // Setup.
             if (isNodeAIsolated)
                 NodeNetworkStatuses.Isolate(nodeA.Status);
-            SelectNodesInOrderForBatchCreation();
+            SelectNodesInOrder("buyPostageBatch");
             foreach (var clientMock in new[] { nodeAClientMock, nodeBClientMock })
                 clientMock.Setup(c => c.BuyPostageBatchAsync(
                         It.IsAny<BzzValue>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<bool?>(),
@@ -180,7 +180,7 @@ namespace Etherna.Beehive.Services.Domain
             const string FailedSeries = "beehive_postage_batch_purchases_total{node=\"nodeA\",result=\"failed\"}";
             const string NoNodeSeries = "beehive_postage_batch_purchases_total{node=\"\",result=\"no_node\"}";
             var countersBefore = await ReadCountersAsync(SucceededSeries, FailedSeries, NoNodeSeries);
-            SelectNodesInOrderForBatchCreation();
+            SelectNodesInOrder("buyPostageBatch");
             nodeAClientMock.SetupSequence(c => c.BuyPostageBatchAsync(
                     It.IsAny<BzzValue>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<bool?>(),
                     It.IsAny<ulong?>(), It.IsAny<XDaiValue?>(), It.IsAny<CancellationToken>()))
@@ -209,7 +209,7 @@ namespace Etherna.Beehive.Services.Domain
             // Setup.
             NodeNetworkStatuses.Isolate(nodeA.Status);
             NodeNetworkStatuses.Isolate(nodeB.Status);
-            SelectNodesInOrderForBatchCreation();
+            SelectNodesInOrder("buyPostageBatch");
 
             // Action.
             var exception = await Assert.ThrowsAsync<BeeNodeUnavailableException>(() =>
@@ -248,6 +248,22 @@ namespace Etherna.Beehive.Services.Domain
             nodeAClientMock.Verify(c => c.DilutePostageBatchAsync(
                 It.IsAny<PostageBatchId>(), It.IsAny<int>(), It.IsAny<XDaiValue?>(), It.IsAny<ulong?>(), It.IsAny<CancellationToken>()),
                 Times.Never);
+        }
+
+        [Fact]
+        public async Task GetGlobalValidPostageBatchesRefusesWhenNoNodeIsAlive()
+        {
+            // Setup.
+            nodeA.Status.FailedHeartbeatAttempt(["Node is not ready"], DateTime.UtcNow);
+            nodeB.Status.FailedHeartbeatAttempt(["Node is not ready"], DateTime.UtcNow);
+            SelectNodesInOrder("getGlobalPostageBatches");
+
+            // Action.
+            var exception = await Assert.ThrowsAsync<BeeNodeUnavailableException>(
+                service.GetGlobalValidPostageBatchesAsync);
+
+            // Assert.
+            Assert.Contains("not alive", exception.Message, StringComparison.Ordinal);
         }
 
         [Fact]
@@ -602,18 +618,18 @@ namespace Etherna.Beehive.Services.Domain
 
         // Helpers.
         /// <summary>
-        /// The live manager selects for the batch creation the first node, in order, that the predicate of the
-        /// purchase accepts, as its round robin does on its first selection
+        /// The live manager selects in the context the first alive node, in order, that the predicate of the caller
+        /// accepts, if any, as its round robin does on its first selection
         /// </summary>
-        private void SelectNodesInOrderForBatchCreation() =>
+        private void SelectNodesInOrder(string selectionContext) =>
             beeNodeLiveManagerMock.Setup(m => m.TrySelectHealthyNodeAsync(
                     BeeNodeSelectionMode.RoundRobin,
-                    "buyPostageBatch",
+                    selectionContext,
                     It.IsAny<Func<BeeNodeLiveInstance, Task<bool>>?>()))
                 .Returns(async (BeeNodeSelectionMode _, string? _, Func<BeeNodeLiveInstance, Task<bool>>? isValid) =>
                 {
                     foreach (var node in new[] { nodeA, nodeB })
-                        if (await isValid!(node))
+                        if (node.Status.IsAlive && (isValid is null || await isValid(node)))
                             return node;
                     return null;
                 });
