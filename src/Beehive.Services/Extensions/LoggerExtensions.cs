@@ -119,11 +119,11 @@ namespace Etherna.Beehive.Services.Extensions
                 new EventId(96, nameof(BeeNodeNoLongerIsolated)),
                 "Node {NodeId} is no longer isolated: {ConnectedPeers} connected peers, reachable {IsReachable}");
 
-        private static readonly Action<ILogger, int, BzzValue, Exception> _cashoutAllNodesChequesTaskCompleted =
-            LoggerMessage.Define<int, BzzValue>(
+        private static readonly Action<ILogger, int, int, BzzValue, Exception> _cashoutAllNodesChequesTaskCompleted =
+            LoggerMessage.Define<int, int, BzzValue>(
                 LogLevel.Information,
                 new EventId(36, nameof(CashoutAllNodesChequesTaskCompleted)),
-                "Cashout all nodes cheques task completed on {NodesCount} nodes, {BzzCashedOut} BZZ cashed out");
+                "Cashout all nodes cheques task completed on {NodesCount} nodes, failed on {FailedNodesCount}, {BzzCashedOut} BZZ cashed out");
 
         private static readonly Action<ILogger, string, long, long, long, long, long, Exception> _chunksMigrationCompleted =
             LoggerMessage.Define<string, long, long, long, long, long>(
@@ -659,8 +659,8 @@ namespace Etherna.Beehive.Services.Extensions
         public static void BeeNodesHeartbeatSkipped(this ILogger logger, Exception exception) =>
             _beeNodesHeartbeatSkipped(logger, exception);
 
-        public static void CashoutAllNodesChequesTaskCompleted(this ILogger logger, int nodesCount, BzzValue bzzCashedOut) =>
-            _cashoutAllNodesChequesTaskCompleted(logger, nodesCount, bzzCashedOut, null!);
+        public static void CashoutAllNodesChequesTaskCompleted(this ILogger logger, int nodesCount, int failedNodesCount, BzzValue bzzCashedOut) =>
+            _cashoutAllNodesChequesTaskCompleted(logger, nodesCount, failedNodesCount, bzzCashedOut, null!);
 
         public static void ChequeCashoutFailed(this ILogger logger, string nodeId, string peer, Exception exception) =>
             _chequeCashoutFailed(logger, nodeId, peer, exception);

@@ -22,7 +22,6 @@ using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Net.Http;
 using System.Threading.Tasks;
 
 namespace Etherna.Beehive.Services.Tasks.Cron
@@ -42,6 +41,7 @@ namespace Etherna.Beehive.Services.Tasks.Cron
         // Methods.
         public async Task RunAsync()
         {
+            var failedNodesCount = 0;
             var nodesCount = 0;
             BzzValue allNodesBzzCashedOut = 0;
             foreach (var node in liveManager.AllNodes)
@@ -78,22 +78,23 @@ namespace Etherna.Beehive.Services.Tasks.Cron
                             }
                         }
                     }
+
+                    nodesCount++;
                 }
-                catch (Exception e) when (e is SwarmSdkApiException or HttpRequestException) //issues contacting the node instance api
+                catch (Exception e) when (e.IsBeeNodeCallFailure()) //the node is left, the run goes on with the next one
                 {
                     logger.BeeNodeCallFailed(node.Id, "cashoutCheques", e.GetBeeNodeFailureReason(), e);
-                    return;
+                    failedNodesCount++;
                 }
 
-                // Add log.
+                // Add log, also with the cashouts a node sent before failing.
                 if (totalBzzCashedOut > 0)
                     logger.NodeCashedOut(node.Id, totalBzzCashedOut, txs);
 
-                nodesCount++;
                 allNodesBzzCashedOut += totalBzzCashedOut;
             }
 
-            logger.CashoutAllNodesChequesTaskCompleted(nodesCount, allNodesBzzCashedOut);
+            logger.CashoutAllNodesChequesTaskCompleted(nodesCount, failedNodesCount, allNodesBzzCashedOut);
         }
     }
 }
