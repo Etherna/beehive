@@ -22,7 +22,7 @@ namespace Etherna.Beehive.Services.Extensions
 {
     /*
      * Always group similar log delegates by type, always use incremental event ids.
-     * Last event id is: 101
+     * Last event id is: 103
      */
     public static class LoggerExtensions
     {
@@ -167,6 +167,12 @@ namespace Etherna.Beehive.Services.Extensions
                 new EventId(39, nameof(DevNodeEnabled)),
                 "No bee node is registered: the emulated dev node is enabled");
         
+        private static readonly Action<ILogger, string, SwarmReference, string, Exception> _duplicatePinDeleted =
+            LoggerMessage.Define<string, SwarmReference, string>(
+                LogLevel.Information,
+                new EventId(102, nameof(DuplicatePinDeleted)),
+                "Pin {PinId} of {Reference} deleted by its check, a duplicate of the pin {KeptPinId} the reference keeps");
+
         private static readonly Action<ILogger, string, BzzValue, IEnumerable<EthTxHash>, Exception> _nodeCashedOut =
             LoggerMessage.Define<string, BzzValue, IEnumerable<EthTxHash>>(
                 LogLevel.Information,
@@ -352,6 +358,12 @@ namespace Etherna.Beehive.Services.Extensions
                 LogLevel.Information,
                 new EventId(49, nameof(UploadCompleted)),
                 "Upload of {Reference} completed on postage batch {PostageBatchId} with {ChunksCount} chunks, pinned: {Pinned}");
+
+        private static readonly Action<ILogger, SwarmReference, string, ChunkPinState, bool, Exception> _uploadKeptPinOfReference =
+            LoggerMessage.Define<SwarmReference, string, ChunkPinState, bool>(
+                LogLevel.Information,
+                new EventId(103, nameof(UploadKeptPinOfReference)),
+                "Upload of {Reference} pinned by the pin {PinId} the reference has already, {PinState}, its own deleted; pinning enqueued again: {PinningEnqueued}");
 
         //*** WARNING LOGS ***
         private static readonly Action<ILogger, long, PostageBatchId, Exception> _abandonedPostageBatchChunks =
@@ -713,6 +725,9 @@ namespace Etherna.Beehive.Services.Extensions
         public static void DevNodeEnabled(this ILogger logger) =>
             _devNodeEnabled(logger, null!);
 
+        public static void DuplicatePinDeleted(this ILogger logger, SwarmReference reference, string pinId, string keptPinId) =>
+            _duplicatePinDeleted(logger, pinId, reference, keptPinId, null!);
+
         public static void FailedToDepositBzzOnNodeChequeBook(this ILogger logger, string nodeId, BzzValue bzzDeposit, Exception exception) =>
             _failedToDepositBzzOnNodeChequeBook(logger, nodeId, bzzDeposit, exception);
 
@@ -922,5 +937,8 @@ namespace Etherna.Beehive.Services.Extensions
 
         public static void UploadCompleted(this ILogger logger, SwarmReference reference, PostageBatchId batchId, int chunksCount, bool pinned) =>
             _uploadCompleted(logger, reference, batchId, chunksCount, pinned, null!);
+
+        public static void UploadKeptPinOfReference(this ILogger logger, SwarmReference reference, string pinId, ChunkPinState pinState, bool pinningEnqueued) =>
+            _uploadKeptPinOfReference(logger, reference, pinId, pinState, pinningEnqueued, null!);
     }
 }

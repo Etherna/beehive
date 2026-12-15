@@ -48,6 +48,7 @@ namespace Etherna.Beehive.Services.Domain
         private readonly List<FakeResourceLockLease> batchLeases = [];
         private readonly Mock<IRepository<PushingChunkRef, string>> chunkPushQueueMock = new();
         private readonly InMemoryBeehiveDb db = new();
+        private readonly Mock<IPinService> pinServiceMock = new();
         private readonly Mock<IPostageBatchService> postageBatchServiceMock = new();
         private readonly Mock<IPushChunksSignaler> pushChunksSignalerMock = new();
         private readonly DataService service;
@@ -89,6 +90,7 @@ namespace Etherna.Beehive.Services.Domain
                 new Mock<IBeeNodeLiveManager>().Object,
                 db.DbContext,
                 NullLogger<DataService>.Instance,
+                pinServiceMock.Object,
                 postageBatchServiceMock.Object,
                 pushChunksSignalerMock.Object,
                 new Mock<ISerializerModifierAccessor>().Object);
@@ -141,6 +143,78 @@ namespace Etherna.Beehive.Services.Domain
             db.DbContextMock.Verify(c => c.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
             //the batch lock taken by the upload is released with its failure
             Assert.True(Assert.Single(batchLeases).IsReleased);
+        }
+
+        [Fact]
+        public async Task UploadGivesItsPinTheReferenceWhenTheReferenceHasNone()
+        {
+            // Setup.
+            var chunk = NewChunk();
+
+            // Action.
+            var reference = await UploadPinnedAsync(chunk);
+
+            // Assert.
+            var pin = Assert.Single(db.ChunkPins);
+            Assert.Equal(reference, pin.Reference);
+            Assert.Equal(ChunkPinState.Succeeded, pin.State);
+            Assert.Equal(1, pin.TotPinnedChunks);
+            Assert.Equal([pin], Assert.Single(db.SwarmChunks).Pins);
+            db.ChunkPinsMock.Verify(
+                r => r.DeleteAsync(It.IsAny<ChunkPin>(), It.IsAny<FilterDefinition<ChunkPin>[]?>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+        }
+
+        [Fact]
+        public async Task UploadKeepsThePinCreatedMeanwhileWhenTheUniqueIndexRefusesItsOwn()
+        {
+            // Setup.
+            //a concurrent pinning of the same content gives the reference its pin while this upload runs: the unique
+            //index refuses the reference to the pin of the upload
+            var chunk = NewChunk();
+            var concurrentPin = new ChunkPin(new SwarmReference(chunk.Hash, null));
+            concurrentPin.UpdateProcessed([], 1);
+            db.DbContextMock.Setup(c => c.SaveChangesAsync(It.IsAny<CancellationToken>()))
+                .Callback(() => db.AddPin(concurrentPin))
+                .ThrowsAsync(MongoExceptions.DuplicateKeyOnUpdate("chunkPins"));
+
+            // Action.
+            var reference = await UploadPinnedAsync(chunk);
+
+            // Assert.
+            //the upload succeeds, and the reference keeps the one pin it has
+            Assert.Equal(concurrentPin.Reference, reference);
+            Assert.Equal([concurrentPin], db.ChunkPins);
+            pinServiceMock.Verify(s => s.TryEnqueuePinChunksAsync(It.IsAny<string>()), Times.Never);
+        }
+
+        [Theory]
+        [InlineData(ChunkPinState.Incomplete)]
+        [InlineData(ChunkPinState.Succeeded)]
+        [InlineData(ChunkPinState.Unprocessed)]
+        public async Task UploadOfAReferencePinnedAlreadyKeepsItsPinAndDeletesItsOwn(ChunkPinState pinState)
+        {
+            // Setup.
+            var chunk = NewChunk();
+            var referencePin = new ChunkPin(new SwarmReference(chunk.Hash, null));
+            if (pinState == ChunkPinState.Incomplete)
+                referencePin.UpdateProcessed([chunk.Hash], 0);
+            else if (pinState == ChunkPinState.Succeeded)
+                referencePin.UpdateProcessed([], 1);
+            db.AddPin(referencePin);
+            pinServiceMock.Setup(s => s.TryEnqueuePinChunksAsync(referencePin.Id)).ReturnsAsync(true);
+
+            // Action.
+            await UploadPinnedAsync(chunk);
+
+            // Assert.
+            //the reference keeps its pin, as it was, and the pin of the upload is deleted
+            Assert.Equal([referencePin], db.ChunkPins);
+            Assert.Equal(pinState, referencePin.State);
+            //a pin not succeeded is pinned again in background, finding its content on the db
+            pinServiceMock.Verify(
+                s => s.TryEnqueuePinChunksAsync(referencePin.Id),
+                pinState == ChunkPinState.Succeeded ? Times.Never() : Times.Once());
         }
 
         [Fact]
@@ -348,5 +422,25 @@ namespace Etherna.Beehive.Services.Domain
             db.DbContextMock.Verify(c => c.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
             Assert.True(Assert.Single(batchLeases).IsReleased);
         }
+
+        // Helpers.
+        private static SwarmCac NewChunk()
+        {
+            var spanData = SwarmCac.BuildFromData(SwarmHash.Zero, Enumerable.Range(0, 42).Select(i => (byte)i).ToArray()).SpanData;
+            return new SwarmCac(new SwarmChunkBmt().Hash(spanData), spanData);
+        }
+
+        private Task<SwarmReference> UploadPinnedAsync(SwarmCac chunk) =>
+            service.UploadAsync(
+                BatchId,
+                null,
+                false,
+                true,
+                async (chunkStore, postageStamper, cancellationToken) =>
+                {
+                    postageStamper.Stamp(chunk.Hash);
+                    await chunkStore.AddAsync(chunk, cancellationToken);
+                    return new SwarmReference(chunk.Hash, null);
+                });
     }
 }

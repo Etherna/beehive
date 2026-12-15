@@ -12,6 +12,7 @@
 // You should have received a copy of the GNU Affero General Public License along with Beehive.
 // If not, see <https://www.gnu.org/licenses/>.
 
+using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Services.Utilities.Models;
 using Etherna.Scrinium.Core.Utility;
 using Etherna.SwarmSdk.Models;
@@ -26,12 +27,21 @@ namespace Etherna.Beehive.Services.Domain
             string chunkPinId,
             bool exclusiveAccess);
 
+        /// <summary>
+        /// Find the pin of a reference, or create it, not processed. A reference has one pin: one created meanwhile
+        /// by a concurrent operation is the one answered, the unique index refusing the creation of another one
+        /// </summary>
+        /// <returns>The pin of the reference</returns>
+        Task<ChunkPin> FindOrCreatePinAsync(
+            SwarmReference reference,
+            CancellationToken cancellationToken = default);
+
         Task<bool> IsLockedAsync(string chunkPinId);
 
         /// <summary>
-        /// Pin a reference: its pin is found, or created, and its chunks are pinned (<see cref="PinChunksAsync"/>,
-        /// reading from the healthy nodes the chunks beehive doesn't hold), by a background job or before
-        /// returning. A pin declared succeeded is left as it is, without reading its content
+        /// Pin a reference: its pin is found, or created (<see cref="FindOrCreatePinAsync"/>), and its chunks are
+        /// pinned (<see cref="PinChunksAsync"/>, reading from the healthy nodes the chunks beehive doesn't hold), by a
+        /// background job or before returning. A pin declared succeeded is left as it is, without reading its content
         /// </summary>
         /// <returns>True when the reference was already pinned, and nothing was done</returns>
         Task<bool> PinAsync(SwarmReference reference, bool inBackground);
@@ -49,10 +59,11 @@ namespace Etherna.Beehive.Services.Domain
             CancellationToken cancellationToken = default);
         
         /// <summary>
-        /// Delete the pin of a reference, under its exclusive lock: one of them, when the reference has more
+        /// Delete the pin of a reference, under its exclusive lock: every one of them, when a database still holds
+        /// more than one from before the pins of a reference were unique
         /// </summary>
         /// <returns>False when the reference has no pin</returns>
-        /// <exception cref="Etherna.Beehive.Domain.Exceptions.ResourceLockException">The pin is locked by another operation</exception>
+        /// <exception cref="Etherna.Beehive.Domain.Exceptions.ResourceLockException">A pin is locked by another operation: the ones before it are deleted</exception>
         Task<bool> TryDeletePinAsync(SwarmReference pinReference);
 
         /// <summary>

@@ -17,6 +17,7 @@ using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Services.Helpers;
 using Etherna.Beehive.Services.Utilities;
 using Etherna.Beehive.Services.Utilities.Models;
+using Etherna.Scrinium.Core;
 using Etherna.Scrinium.Core.Serialization.Modifiers;
 using Etherna.Scrinium.Core.Utility;
 using Etherna.SwarmSdk.Models;
@@ -42,6 +43,7 @@ namespace Etherna.Beehive.Services.Domain
         private readonly FakeDeprecatedChunkStores deprecatedChunkStores = new();
         private readonly FakeBeeNode node = new(NodeId, NodeOverlay);
         private readonly List<FakeResourceLockLease> pinLeases = [];
+        private readonly Mock<IPinService> pinServiceMock = new();
         private readonly PinIntegrityService service;
 
         // Constructor.
@@ -52,7 +54,6 @@ namespace Etherna.Beehive.Services.Domain
             beeNodeLiveManagerMock.Setup(m => m.HealthyNodes).Returns(() => [node.Instance]);
             beeNodeLiveManagerMock.Setup(m => m.SelectNearestHealthyNode(It.IsAny<SwarmHash>())).Returns(node.Instance);
 
-            var pinServiceMock = new Mock<IPinService>();
             pinServiceMock.Setup(s => s.AcquireLockAsync(It.IsAny<string>(), true))
                 .ReturnsAsync(() =>
                 {
@@ -146,7 +147,7 @@ namespace Etherna.Beehive.Services.Domain
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
-        public async Task CorrectPinDeclaresSucceededAPinFoundWholeThatWasNot(bool isProcessed)
+        public async Task CorrectPinsDeclaresSucceededAPinFoundWholeThatWasNot(bool isProcessed)
         {
             // Setup.
             //the pin of a content beehive holds in full, declared incomplete, or not processed yet
@@ -157,8 +158,8 @@ namespace Etherna.Beehive.Services.Domain
             var checkResult = new PinCheckResult(pin.Reference!.Value, contentHashes.Length, [], [], 0);
 
             // Action.
-            var correctedPin = await service.CorrectPinAsync(
-                declaredPin,
+            var correctedPin = await service.CorrectPinsAsync(
+                [declaredPin],
                 checkResult,
                 TestContext.Current.CancellationToken);
 
@@ -172,14 +173,64 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         [Fact]
-        public async Task CorrectPinLeavesASucceededPinFoundWholeAsItIs()
+        public async Task CorrectPinsKeepsTheOldestPinOfTheReferenceAndDeletesTheOthers()
+        {
+            // Setup.
+            //a content pinned by three uploads before the pins of a reference were unique: the oldest pin not
+            //processed, the others not in their order of age
+            var (pin, contentHashes) = await NewPinnedContentAsync();
+            var oldestPin = NewPin(pin.Reference!.Value);
+            var middlePin = NewPin(pin.Reference!.Value);
+            var now = DateTime.UtcNow;
+            ReflectionHelper.SetValue(pin, p => p.CreationDateTime, now);
+            ReflectionHelper.SetValue(oldestPin, p => p.CreationDateTime, now.AddDays(-2));
+            ReflectionHelper.SetValue(middlePin, p => p.CreationDateTime, now.AddDays(-1));
+            var checkResult = new PinCheckResult(pin.Reference!.Value, contentHashes.Length, [], [], 0);
+
+            // Action.
+            var keptPin = await service.CorrectPinsAsync(
+                [pin, oldestPin, middlePin],
+                checkResult,
+                TestContext.Current.CancellationToken);
+
+            // Assert.
+            //the reference keeps the oldest pin, brought to what the check found, and the others are deleted
+            Assert.Same(oldestPin, keptPin);
+            Assert.Equal(ChunkPinState.Succeeded, oldestPin.State);
+            Assert.Equal(contentHashes.Length, oldestPin.TotPinnedChunks);
+            Assert.Equal([oldestPin], db.ChunkPins);
+            Assert.All(pinLeases, l => Assert.True(l.IsReleased));
+        }
+
+        [Fact]
+        public async Task CorrectPinsLeavesADuplicateLockedByAnotherOperation()
+        {
+            // Setup.
+            //a second pin of the content, in the hands of another operation
+            var (pin, contentHashes) = await NewPinnedContentAsync();
+            var duplicatePin = NewPin(pin.Reference!.Value);
+            ReflectionHelper.SetValue(duplicatePin, p => p.CreationDateTime, pin.CreationDateTime.AddMinutes(1));
+            pinServiceMock.Setup(s => s.AcquireLockAsync(duplicatePin.Id, true))
+                .ThrowsAsync(new ResourceLockException($"Pin {duplicatePin.Id} is locked by another operation"));
+            var checkResult = new PinCheckResult(pin.Reference!.Value, contentHashes.Length, [], [], 0);
+
+            // Action and assert.
+            await Assert.ThrowsAsync<ResourceLockException>(() => service.CorrectPinsAsync(
+                [duplicatePin, pin],
+                checkResult,
+                TestContext.Current.CancellationToken));
+            Assert.Equal([pin, duplicatePin], db.ChunkPins); //left to that operation, for a later check
+        }
+
+        [Fact]
+        public async Task CorrectPinsLeavesASucceededPinFoundWholeAsItIs()
         {
             // Setup.
             var (pin, contentHashes) = await NewPinnedContentAsync();
             var checkResult = new PinCheckResult(pin.Reference!.Value, contentHashes.Length + 5, [], [], 0); //a total the pin doesn't take
 
             // Action.
-            var correctedPin = await service.CorrectPinAsync(pin, checkResult, TestContext.Current.CancellationToken);
+            var correctedPin = await service.CorrectPinsAsync([pin], checkResult, TestContext.Current.CancellationToken);
 
             // Assert.
             //nothing to write, no lock to take
@@ -191,14 +242,14 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         [Fact]
-        public async Task CorrectPinResetsAPinFoundIncomplete()
+        public async Task CorrectPinsResetsAPinFoundIncomplete()
         {
             // Setup.
             var (pin, contentHashes) = await NewPinnedContentAsync();
             var checkResult = new PinCheckResult(pin.Reference!.Value, contentHashes.Length, [contentHashes[0]], [], 0);
 
             // Action.
-            var correctedPin = await service.CorrectPinAsync(pin, checkResult, TestContext.Current.CancellationToken);
+            var correctedPin = await service.CorrectPinsAsync([pin], checkResult, TestContext.Current.CancellationToken);
 
             // Assert.
             Assert.Same(pin, correctedPin);

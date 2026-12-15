@@ -15,6 +15,7 @@
 using Etherna.Beehive.Domain.Exceptions;
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
+using Etherna.Beehive.Persistence.Extensions;
 using Etherna.Beehive.Services.Extensions;
 using Etherna.Beehive.Services.Tasks.Trigger;
 using Etherna.Beehive.Services.Utilities;
@@ -59,19 +60,34 @@ namespace Etherna.Beehive.Services.Domain
             return lease;
         }
 
+        public async Task<ChunkPin> FindOrCreatePinAsync(
+            SwarmReference reference,
+            CancellationToken cancellationToken = default)
+        {
+            var pin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Reference == reference, cancellationToken);
+            if (pin is not null)
+                return pin;
+
+            // A pin of the reference created meanwhile by a concurrent operation makes the unique index refuse this one.
+            pin = new ChunkPin(reference);
+            try
+            {
+                await dbContext.ChunkPins.CreateAsync(pin, cancellationToken);
+                return pin;
+            }
+            catch (Exception e) when (e.IsDuplicateKeyFailure())
+            {
+                return await dbContext.ChunkPins.FindOneAsync(p => p.Reference == reference, cancellationToken);
+            }
+        }
+
         public Task<bool> IsLockedAsync(string chunkPinId) =>
             dbContext.IsResourceLockedAsync(ResourceLockNamespaces.ChunkPins, chunkPinId);
 
         public async Task<bool> PinAsync(SwarmReference reference, bool inBackground)
         {
-            // Find the pin of the reference, or create it.
-            var pin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Reference == reference);
-            if (pin is null)
-            {
-                pin = new ChunkPin(reference);
-                await dbContext.ChunkPins.CreateAsync(pin);
-            }
-            else if (pin.State == ChunkPinState.Succeeded)
+            var pin = await FindOrCreatePinAsync(reference);
+            if (pin.State == ChunkPinState.Succeeded)
                 return true;
 
             if (inBackground)
@@ -170,8 +186,15 @@ namespace Etherna.Beehive.Services.Domain
 
         public async Task<bool> TryDeletePinAsync(SwarmReference pinReference)
         {
-            var pin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Reference == pinReference);
-            return pin is not null && await TryDeletePinByIdAsync(pin.Id);
+            // Every pin of the reference: a database holds more than one where uploads pinned a content pinned already,
+            // before the pins of a reference were unique, until a check of the pins merges them.
+            var pins = await dbContext.ChunkPins.QueryElementsAsync(elements =>
+                elements.Where(p => p.Reference == pinReference)
+                    .ToListAsync());
+            foreach (var pin in pins)
+                await TryDeletePinByIdAsync(pin.Id);
+
+            return pins.Count > 0;
         }
 
         public async Task<bool> TryDeletePinByIdAsync(string chunkPinId)

@@ -30,7 +30,6 @@ using Moq;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Linq.Expressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -70,20 +69,7 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
             var beeNodeLiveManagerMock = new Mock<IBeeNodeLiveManager>();
             beeNodeLiveManagerMock.Setup(m => m.GetBeeNodeLiveInstanceAsync(NodeId)).ReturnsAsync(node);
 
-            // The pins in memory: lookups run their predicates over them, creations get an id.
-            var chunkPinsMock = new Mock<IRepository<ChunkPin, string>>();
-            chunkPinsMock.Setup(r => r.TryFindOneAsync(
-                    It.IsAny<Expression<Func<ChunkPin, bool>>>(),
-                    It.IsAny<CancellationToken>()))
-                .ReturnsAsync((Expression<Func<ChunkPin, bool>> predicate, CancellationToken _) =>
-                    chunkPins.FirstOrDefault(predicate.Compile()));
-            chunkPinsMock.Setup(r => r.CreateAsync(It.IsAny<ChunkPin>(), It.IsAny<CancellationToken>()))
-                .Callback((ChunkPin pin, CancellationToken _) =>
-                {
-                    ReflectionHelper.SetValue(pin, p => p.Id, Guid.NewGuid().ToString());
-                    chunkPins.Add(pin);
-                })
-                .Returns(Task.CompletedTask);
+            // The import records in memory.
             var nodePinsImportsMock = new Mock<IRepository<NodePinsImport, string>>();
             nodePinsImportsMock.Setup(r => r.FindOneAsync(ImportId, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => import);
@@ -91,7 +77,6 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
             nodePinImportsMock.Setup(r => r.CreateAsync(It.IsAny<NodePinImport>(), It.IsAny<CancellationToken>()))
                 .Callback((NodePinImport record, CancellationToken _) => pinRecords.Add(record))
                 .Returns(Task.CompletedTask);
-            dbContextMock.Setup(c => c.ChunkPins).Returns(chunkPinsMock.Object);
             dbContextMock.Setup(c => c.NodePinImports).Returns(nodePinImportsMock.Object);
             dbContextMock.Setup(c => c.NodePinsImports).Returns(nodePinsImportsMock.Object);
 
@@ -115,7 +100,20 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
                     return lease;
                 });
 
-            // The pinning itself is the pin service's: here it answers per reference.
+            // The pins and the pinning itself are the pin service's: here the pins are in memory, a reference without
+            // one gets it with an id, and the pinning answers per reference.
+            pinServiceMock.Setup(s => s.FindOrCreatePinAsync(It.IsAny<SwarmReference>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((SwarmReference reference, CancellationToken _) =>
+                {
+                    var pin = chunkPins.FirstOrDefault(p => p.Reference == reference);
+                    if (pin is null)
+                    {
+                        pin = new ChunkPin(reference);
+                        ReflectionHelper.SetValue(pin, p => p.Id, Guid.NewGuid().ToString());
+                        chunkPins.Add(pin);
+                    }
+                    return pin;
+                });
             pinServiceMock.Setup(s => s.PinChunksAsync(It.IsAny<string>(), It.IsAny<BeeNodeLiveInstance?>(), It.IsAny<CancellationToken>()))
                 .Returns((string pinId, BeeNodeLiveInstance? _, CancellationToken _) =>
                 {

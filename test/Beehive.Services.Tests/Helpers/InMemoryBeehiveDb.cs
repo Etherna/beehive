@@ -125,9 +125,14 @@ namespace Etherna.Beehive.Services.Helpers
                     return Task.FromResult(chunk);
                 });
 
-            // Chunk pins: lookups by id and predicate, queries, creations getting an id.
+            // Chunk pins: lookups by id and predicate, queries, creations getting an id, deletions.
             ChunkPinsMock.Setup(r => r.FindOneAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((string id, CancellationToken _) => ChunkPins.Single(p => p.Id == id));
+            ChunkPinsMock.Setup(r => r.FindOneAsync(
+                    It.IsAny<Expression<Func<ChunkPin, bool>>>(),
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync((Expression<Func<ChunkPin, bool>> predicate, CancellationToken _) =>
+                    ChunkPins.First(predicate.Compile()));
             ChunkPinsMock.Setup(r => r.TryFindOneAsync(
                     It.IsAny<Expression<Func<ChunkPin, bool>>>(),
                     It.IsAny<CancellationToken>()))
@@ -140,6 +145,12 @@ namespace Etherna.Beehive.Services.Helpers
                     query(InMemoryQueryable.Of(ChunkPins)));
             ChunkPinsMock.Setup(r => r.CreateAsync(It.IsAny<ChunkPin>(), It.IsAny<CancellationToken>()))
                 .Callback((ChunkPin pin, CancellationToken _) => AddPin(pin))
+                .Returns(Task.CompletedTask);
+            ChunkPinsMock.Setup(r => r.DeleteAsync(
+                    It.IsAny<ChunkPin>(),
+                    It.IsAny<FilterDefinition<ChunkPin>[]?>(),
+                    It.IsAny<CancellationToken>()))
+                .Callback((ChunkPin pin, FilterDefinition<ChunkPin>[]? _, CancellationToken _) => ChunkPins.Remove(pin))
                 .Returns(Task.CompletedTask);
 
             // The legacy GridFS bucket holds nothing.

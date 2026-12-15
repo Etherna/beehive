@@ -15,6 +15,7 @@
 using Etherna.Beehive.Domain.Exceptions;
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
+using Etherna.Beehive.Persistence.Extensions;
 using Etherna.Beehive.Services.Extensions;
 using Etherna.Beehive.Services.Utilities;
 using Etherna.MongoDB.Driver.Linq;
@@ -38,6 +39,7 @@ namespace Etherna.Beehive.Services.Domain
         IBeeNodeLiveManager beeNodeLiveManager,
         IBeehiveDbContext dbContext,
         ILogger<DataService> logger,
+        IPinService pinService,
         IPostageBatchService postageBatchService,
         IPushChunksSignaler pushChunksSignaler,
         ISerializerModifierAccessor serializerModifierAccessor)
@@ -164,11 +166,39 @@ namespace Etherna.Beehive.Services.Domain
                 pushChunksSignaler.Signal();
             }
 
-            // Update pin, if required.
+            // Give the pin its reference, if required. A reference has one pin: when it has one already, that one is
+            // kept, as bee keeps its pin collection, and the pin of the upload is deleted, the chunks losing it in
+            // background by the delete policy of their pins. A pin kept not succeeded is pinned again in background,
+            // finding every chunk of its content on the db.
             if (pin != null)
             {
-                pin.UploadSucceeded(rootReference, chunkRefs.Count);
-                await dbContext.SaveChangesAsync();
+                var referencePin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Reference == rootReference);
+                if (referencePin is null)
+                {
+                    pin.UploadSucceeded(rootReference, chunkRefs.Count);
+                    try
+                    {
+                        await dbContext.SaveChangesAsync();
+                        referencePin = pin;
+                    }
+                    catch (Exception e) when (e.IsDuplicateKeyFailure())
+                    {
+                        //a pin of the reference created meanwhile, unless an unpin deleted it since
+                        referencePin = await dbContext.ChunkPins.TryFindOneAsync(p =>
+                            p.Reference == rootReference && p.Id != pin.Id);
+                    }
+                }
+
+                if (referencePin?.Id != pin.Id)
+                {
+                    await dbContext.ChunkPins.DeleteAsync(pin); //with the change the db refused, if any
+                    if (referencePin is not null)
+                    {
+                        var pinningEnqueued = referencePin.State != ChunkPinState.Succeeded &&
+                                              await pinService.TryEnqueuePinChunksAsync(referencePin.Id);
+                        logger.UploadKeptPinOfReference(rootReference, referencePin.Id, referencePin.State, pinningEnqueued);
+                    }
+                }
             }
 
             logger.UploadCompleted(rootReference, batchId, chunkRefs.Count, pin != null);

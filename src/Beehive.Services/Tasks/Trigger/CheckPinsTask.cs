@@ -213,11 +213,11 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
             var record = new PinCheck(check, reference);
             try
             {
-                // A content uploaded more than once with its pin has a pin per upload: the content is checked once,
-                // and each pin of it is brought to what the check finds.
+                // The content is checked once, and the pins of the reference are brought to what the check finds: a
+                // database holds more than one where uploads pinned a content pinned already, before the pins of a
+                // reference were unique, and the reference keeps one.
                 var pins = await dbContext.ChunkPins.QueryElementsAsync(elements =>
                     elements.Where(p => p.Reference == reference)
-                        .OrderBy(p => p.CreationDateTime)
                         .ToListAsync(cancellationToken));
                 if (pins.Count == 0)
                 {
@@ -226,8 +226,7 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
                 else
                 {
                     var checkResult = await pinIntegrityService.CheckPinsAsync(reference, dryRun: false, cancellationToken);
-                    foreach (var pin in pins)
-                        await pinIntegrityService.CorrectPinAsync(pin, checkResult, cancellationToken);
+                    await pinIntegrityService.CorrectPinsAsync(pins, checkResult, cancellationToken);
 
                     record.SetChecked(
                         checkResult.TotalChunks,
