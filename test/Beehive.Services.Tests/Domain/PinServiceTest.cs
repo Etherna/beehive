@@ -176,6 +176,25 @@ namespace Etherna.Beehive.Services.Domain
             Assert.Empty(node.RequestedHashes); //nothing was read from the node
         }
 
+        [Fact]
+        public async Task FindOrCreatePinAnswersThePinCreatedMeanwhileWhenTheUniqueIndexRefusesItsOwn()
+        {
+            // Setup.
+            //a concurrent operation creates the pin of the reference between the lookup and the creation
+            var reference = new SwarmReference(NodeOverlay);
+            var concurrentPin = new ChunkPin(reference);
+            db.ChunkPinsMock.Setup(r => r.CreateAsync(It.IsAny<ChunkPin>(), It.IsAny<CancellationToken>()))
+                .Callback(() => db.AddPin(concurrentPin))
+                .ThrowsAsync(MongoExceptions.DuplicateKeyOnInsert("chunkPins"));
+
+            // Action.
+            var pin = await service.FindOrCreatePinAsync(reference, TestContext.Current.CancellationToken);
+
+            // Assert.
+            Assert.Same(concurrentPin, pin);
+            Assert.Equal([concurrentPin], db.ChunkPins);
+        }
+
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
@@ -506,12 +525,16 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         [Fact]
-        public async Task TryDeletePinDeletesAPinOfTheReference()
+        public async Task TryDeletePinDeletesEveryPinOfTheReference()
         {
             // Setup.
+            //a content pinned by two uploads before the pins of a reference were unique, beside the pin of an upload
+            //without its reference yet
             var reference = new SwarmReference(NodeOverlay);
-            var pin = NewPin(reference);
-            db.AddPin(new ChunkPin(null));
+            NewPin(reference);
+            NewPin(reference);
+            var uploadPin = new ChunkPin(null);
+            db.AddPin(uploadPin);
 
             // Action.
             var deleted = await service.TryDeletePinAsync(reference);
@@ -519,14 +542,12 @@ namespace Etherna.Beehive.Services.Domain
                 new SwarmReference("bb00000000000000000000000000000000000000000000000000000000000002"));
 
             // Assert.
+            //the reference is unpinned, each pin under its lock
             Assert.True(deleted);
             Assert.False(deletedUnknown);
-            db.ChunkPinsMock.Verify(
-                r => r.DeleteAsync(pin, It.IsAny<FilterDefinition<ChunkPin>[]?>(), It.IsAny<CancellationToken>()),
-                Times.Once);
-            db.ChunkPinsMock.Verify(
-                r => r.DeleteAsync(It.IsAny<ChunkPin>(), It.IsAny<FilterDefinition<ChunkPin>[]?>(), It.IsAny<CancellationToken>()),
-                Times.Once);
+            Assert.Equal([uploadPin], db.ChunkPins);
+            Assert.Equal(2, pinLeases.Count);
+            Assert.All(pinLeases, l => Assert.True(l.IsReleased));
         }
 
         [Fact]

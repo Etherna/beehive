@@ -158,12 +158,7 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
             var record = new NodePinImport(import, node.Id, reference);
 
             // Find the beehive pin of the reference, or create it.
-            var pin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Reference == reference, cancellationToken);
-            if (pin is null)
-            {
-                pin = new ChunkPin(reference);
-                await dbContext.ChunkPins.CreateAsync(pin, cancellationToken);
-            }
+            var pin = await pinService.FindOrCreatePinAsync(reference, cancellationToken);
 
             // Pin the chunks read from the node, unless beehive already holds them all. A pin declared succeeded is
             // checked on beehive's own chunks first: one found incomplete is reset, and imported again.

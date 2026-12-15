@@ -147,26 +147,43 @@ namespace Etherna.Beehive.Services.Domain
                 malformedChunkHash);
         }
 
-        public async Task<ChunkPin> CorrectPinAsync(
-            ChunkPin pin,
+        public async Task<ChunkPin> CorrectPinsAsync(
+            IReadOnlyCollection<ChunkPin> pins,
             PinCheckResult checkResult,
             CancellationToken cancellationToken = default)
         {
-            ArgumentNullException.ThrowIfNull(pin);
+            ArgumentNullException.ThrowIfNull(pins);
             ArgumentNullException.ThrowIfNull(checkResult);
 
-            if (!checkResult.IsComplete)
-                return await ResetPinAsync(pin.Id, checkResult, cancellationToken);
-            if (pin.State == ChunkPinState.Succeeded) //as it says: nothing to write, no lock to take
-                return pin;
+            // One pin per reference: the oldest is kept, the others, left by uploads that pinned a content pinned
+            // already before the pins of a reference were unique, are deleted after it. Every chunk the check found
+            // carries the kept pin, the ones held without it took it from the check.
+            var pin = pins.MinBy(p => p.CreationDateTime) ??
+                throw new ArgumentException("The reference has no pin to correct", nameof(pins));
 
-            // A pin declared not succeeded holds its whole content all the same: every chunk the check met carries
-            // it, the ones held without it took it from the check.
-            await using var pinLockLease = await pinService.AcquireLockAsync(pin.Id, true);
-            pinLockLease.LeaseLostToken.ThrowIfCancellationRequested();
-            pin.UpdateProcessed([], checkResult.TotalChunks);
-            await dbContext.SaveChangesAsync(cancellationToken);
-            logger.PinConfirmed(checkResult.Reference, checkResult.TotalChunks);
+            // Bring the kept pin to what the check found.
+            if (!checkResult.IsComplete)
+            {
+                pin = await ResetPinAsync(pin.Id, checkResult, cancellationToken);
+            }
+            else if (pin.State != ChunkPinState.Succeeded) //one declared succeeded is as it says: nothing to write, no lock to take
+            {
+                // A pin declared not succeeded holds its whole content all the same.
+                await using var pinLockLease = await pinService.AcquireLockAsync(pin.Id, true);
+                pinLockLease.LeaseLostToken.ThrowIfCancellationRequested();
+                pin.UpdateProcessed([], checkResult.TotalChunks);
+                await dbContext.SaveChangesAsync(cancellationToken);
+                logger.PinConfirmed(checkResult.Reference, checkResult.TotalChunks);
+            }
+
+            // Delete the others, each under its exclusive lock. Their references leave the chunks in background, by
+            // the delete policy declared on the chunk pins reference serializer.
+            foreach (var duplicatePin in pins.Where(p => p.Id != pin.Id))
+            {
+                await using var duplicatePinLockLease = await pinService.AcquireLockAsync(duplicatePin.Id, true);
+                await dbContext.ChunkPins.DeleteAsync(duplicatePin, cancellationToken: cancellationToken);
+                logger.DuplicatePinDeleted(checkResult.Reference, duplicatePin.Id, pin.Id);
+            }
 
             return pin;
         }

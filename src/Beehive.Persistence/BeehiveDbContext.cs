@@ -20,6 +20,7 @@ using Etherna.MongoDB.Driver.GridFS;
 using Etherna.Scrinium.Core;
 using Etherna.Scrinium.Core.Repositories;
 using Etherna.Scrinium.Core.Serialization;
+using Etherna.SwarmSdk.Models;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -59,8 +60,26 @@ namespace Etherna.Beehive.Persistence
                     //the pins by age: the references of a check of every pin, the pages of the pins list
                     (Builders<ChunkPin>.IndexKeys.Ascending(p => p.CreationDateTime),
                         new CreateIndexOptions<ChunkPin>()),
+                    //the lookups by reference until every deployment has built the unique index below. That one is
+                    //built only once the check of the pins merged the duplicates of 0.4.11, and a dashboard migration
+                    //run before would drop this one and fail the build of the other, leaving the lookups without an
+                    //index: declared both, a migration run too early fails on this collection and keeps this one
                     (Builders<ChunkPin>.IndexKeys.Ascending(p => p.Reference),
-                        new CreateIndexOptions<ChunkPin>())
+                        new CreateIndexOptions<ChunkPin>()),
+                    //one pin per reference. The pin an upload creates before it knows its content stores a null
+                    //reference, and stays out of it: every reference stored sorts from the one of the zero hash on, a
+                    //null doesn't, and a lookup of a reference falls in that range, so the planner can take the index
+                    //for it (a filter on the type of the element excludes the nulls too, but no lookup would use the
+                    //index). Named apart from the index above, on the same key
+                    (Builders<ChunkPin>.IndexKeys.Ascending(p => p.Reference),
+                        new CreateIndexOptions<ChunkPin>
+                        {
+                            Name = "doc_Reference_unique",
+                            PartialFilterExpression = Builders<ChunkPin>.Filter.Gte(
+                                p => p.Reference,
+                                new SwarmReference(SwarmHash.Zero, null)),
+                            Unique = true
+                        })
                 ]
             });
         public IRepository<PushingChunkRef, string> ChunkPushQueue { get; } =

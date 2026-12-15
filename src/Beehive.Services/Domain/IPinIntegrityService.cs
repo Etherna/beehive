@@ -16,6 +16,7 @@ using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Services.Utilities.Models;
 using Etherna.Scrinium.Core.Utility;
 using Etherna.SwarmSdk.Models;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -24,8 +25,9 @@ namespace Etherna.Beehive.Services.Domain
     public interface IPinIntegrityService
     {
         /// <summary>
-        /// Check whether beehive holds the content of a pinned reference, once for every pin of it (a content pinned
-        /// by more than one upload has more than one), reading its own chunks keyed by hash only, never the nodes
+        /// Check whether beehive holds the content of a pinned reference, once for every pin of it (a database holds
+        /// more than one where uploads pinned a content pinned already, before the pins of a reference were unique,
+        /// until <see cref="CorrectPinsAsync"/> merges them), reading its own chunks keyed by hash only, never the nodes
         /// nor the deprecated stores. A chunk held without one of the pins of the reference among its references
         /// takes it, and counts as held. A chunk that is not a well formed node of the content's tree is counted
         /// invalid, and the check stops at it
@@ -38,15 +40,18 @@ namespace Etherna.Beehive.Services.Domain
             CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// Bring a pin to what the check of its content found, and write nothing else on it. One found incomplete is reset
-        /// (<see cref="ResetPinAsync"/>); one found whole and declared not succeeded is declared succeeded, with the
-        /// chunks of its content, under the pin's exclusive lock; one found whole and declared succeeded is as it
-        /// says, and is not touched
+        /// Bring the pins of a reference to what the check of its content found, and write nothing else on them. The
+        /// reference keeps one pin, the oldest: the others, left by uploads that pinned a content pinned already
+        /// before the pins of a reference were unique, are deleted, each under its exclusive lock. The kept pin found
+        /// incomplete is reset (<see cref="ResetPinAsync"/>); found whole and declared not succeeded, it is declared
+        /// succeeded, with the chunks of its content, under its exclusive lock; found whole and declared succeeded,
+        /// it is as it says, and is not touched
         /// </summary>
-        /// <returns>The pin, as its check found it</returns>
-        /// <exception cref="Etherna.Beehive.Domain.Exceptions.ResourceLockException">The pin is locked by another operation</exception>
-        Task<ChunkPin> CorrectPinAsync(
-            ChunkPin pin,
+        /// <param name="pins">The pins of the checked reference, every one of them</param>
+        /// <returns>The pin kept, as its check found it</returns>
+        /// <exception cref="Etherna.Beehive.Domain.Exceptions.ResourceLockException">A pin is locked by another operation: the kept one, left as it was with every other one, or another one, left with the ones after it</exception>
+        Task<ChunkPin> CorrectPinsAsync(
+            IReadOnlyCollection<ChunkPin> pins,
             PinCheckResult checkResult,
             CancellationToken cancellationToken = default);
 

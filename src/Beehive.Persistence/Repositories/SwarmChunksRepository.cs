@@ -13,6 +13,7 @@
 // If not, see <https://www.gnu.org/licenses/>.
 
 using Etherna.Beehive.Domain.Models;
+using Etherna.Beehive.Persistence.Extensions;
 using Etherna.MongoDB.Driver;
 using Etherna.MongoDB.Driver.Linq;
 using Etherna.Scrinium.Core.Repositories;
@@ -56,7 +57,7 @@ namespace Etherna.Beehive.Persistence.Repositories
                 await InsertChunksAsync(chunksArray, cancellationToken);
                 return 0;
             }
-            catch (Exception e) when (IsDuplicateKeyFailure(e))
+            catch (Exception e) when (e.IsDuplicateKeyFailure())
             {
                 //a hash is held: by now, or created meanwhile by a concurrent writer
             }
@@ -126,14 +127,5 @@ namespace Etherna.Beehive.Persistence.Repositories
             foreach (var pin in heldChunk.Pins)
                 await AddPinToHeldChunkAsync(heldChunk.Id, pin, cancellationToken);
         }
-
-        private static bool IsDuplicateKeyFailure(Exception exception) =>
-            exception switch
-            {
-                MongoWriteException e => e.WriteError.Category == ServerErrorCategory.DuplicateKey,
-                MongoBulkWriteException e => e.WriteErrors.Any(w => w.Category == ServerErrorCategory.DuplicateKey),
-                { InnerException: not null } => IsDuplicateKeyFailure(exception.InnerException),
-                _ => false
-            };
     }
 }

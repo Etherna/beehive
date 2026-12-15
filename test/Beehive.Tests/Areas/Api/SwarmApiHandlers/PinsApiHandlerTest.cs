@@ -115,15 +115,16 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 });
 
             // The check of a pin: the reference of the test whole, the other one with a chunk missing. Its
-            // correction leaves a pin found incomplete not succeeded, and declares succeeded one found whole. The
-            // lock of the pins check is free, unless a test has another check hold it.
+            // correction leaves the first pin of the reference found incomplete not succeeded, and declares it
+            // succeeded found whole. The lock of the pins check is free, unless a test has another check hold it.
             pinIntegrityServiceMock.Setup(s => s.CheckPinsAsync(It.IsAny<SwarmReference>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((SwarmReference reference, bool _, CancellationToken _) => reference == Reference
                     ? new PinCheckResult(Reference, 3, [], [], 0)
                     : new PinCheckResult(reference, 5, [MissingChunkHash], [], 0));
-            pinIntegrityServiceMock.Setup(s => s.CorrectPinAsync(It.IsAny<ChunkPin>(), It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync((ChunkPin pin, PinCheckResult checkResult, CancellationToken _) =>
+            pinIntegrityServiceMock.Setup(s => s.CorrectPinsAsync(It.IsAny<IReadOnlyCollection<ChunkPin>>(), It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((IReadOnlyCollection<ChunkPin> pins, PinCheckResult checkResult, CancellationToken _) =>
                 {
+                    var pin = pins.First();
                     if (!checkResult.IsComplete)
                         pin.UpdateProcessed(checkResult.MissingChunks, checkResult.TotalChunks - checkResult.MissingChunks.Count);
                     else if (pin.State != ChunkPinState.Succeeded)
@@ -225,7 +226,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         public async Task CheckPinsAnswersOneLineForAReferenceWithMoreThanOnePin()
         {
             // Setup.
-            //a content uploaded twice with its pin has two pins
+            //a content uploaded twice with its pin, before the pins of a reference were unique, has two pins
             AddPin(Reference);
             AddPin(Reference);
             var httpContext = NewHttpContext();
@@ -235,13 +236,15 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             var (statusCode, _, body) = await ExecuteResultAsync(result, httpContext);
 
             // Assert.
-            //the content is checked once, and both the pins of its reference are brought to what the check finds
+            //the content is checked once, and the pins of its reference are brought together to what the check finds
             Assert.Equal(StatusCodes.Status200OK, statusCode);
             Assert.Equal($$$"""{"reference":"{{{Reference}}}","missing":0,"invalid":0,"total":3}""" + "\n", body);
             pinIntegrityServiceMock.Verify(
                 s => s.CheckPinsAsync(Reference, It.IsAny<bool>(), It.IsAny<CancellationToken>()),
                 Times.Once);
-            Assert.All(chunkPins, p => Assert.Equal(ChunkPinState.Succeeded, p.State));
+            pinIntegrityServiceMock.Verify(
+                s => s.CorrectPinsAsync(chunkPins.ToArray(), It.Is<PinCheckResult>(r => r.Reference == Reference), It.IsAny<CancellationToken>()),
+                Times.Once);
         }
 
         [Fact]
@@ -250,7 +253,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             // Setup.
             //the pin is in the hands of another operation, which writes what it holds
             AddPin(OtherReference);
-            pinIntegrityServiceMock.Setup(s => s.CorrectPinAsync(It.IsAny<ChunkPin>(), It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()))
+            pinIntegrityServiceMock.Setup(s => s.CorrectPinsAsync(It.IsAny<IReadOnlyCollection<ChunkPin>>(), It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()))
                 .ThrowsAsync(new ResourceLockException("Pin is locked by another operation"));
             var httpContext = NewHttpContext();
 
@@ -294,7 +297,9 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             Assert.Equal(3, chunkPins[0].TotPinnedChunks);
             Assert.Equal(ChunkPinState.Incomplete, chunkPins[1].State);
             Assert.Equal([MissingChunkHash], chunkPins[1].MissingChunks);
-            Assert.Equal(ChunkPinState.Succeeded, chunkPins[2].State); //the second pin of the first reference
+            pinIntegrityServiceMock.Verify( //with the second pin of the first reference
+                s => s.CorrectPinsAsync(new[] { chunkPins[0], chunkPins[2] }, It.Is<PinCheckResult>(r => r.Reference == Reference), It.IsAny<CancellationToken>()),
+                Times.Once);
             pinIntegrityServiceMock.Verify(
                 s => s.CheckPinsAsync(It.IsAny<SwarmReference>(), true, It.IsAny<CancellationToken>()),
                 Times.Never);
@@ -331,7 +336,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 s => s.CheckPinsAsync(It.IsAny<SwarmReference>(), false, It.IsAny<CancellationToken>()),
                 Times.Never);
             pinIntegrityServiceMock.Verify(
-                s => s.CorrectPinAsync(It.IsAny<ChunkPin>(), It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()),
+                s => s.CorrectPinsAsync(It.IsAny<IReadOnlyCollection<ChunkPin>>(), It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()),
                 Times.Never);
             Assert.Equal(ChunkPinState.Unprocessed, chunkPins[0].State);
             Assert.Equal(ChunkPinState.Succeeded, chunkPins[1].State);

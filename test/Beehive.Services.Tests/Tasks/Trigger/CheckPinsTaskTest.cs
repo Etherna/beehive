@@ -126,9 +126,10 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
                         reference == ReferenceInvalid ? [InvalidChunkHash] : [],
                         0);
                 });
-            pinIntegrityServiceMock.Setup(s => s.CorrectPinAsync(It.IsAny<ChunkPin>(), It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync((ChunkPin pin, PinCheckResult checkResult, CancellationToken _) =>
+            pinIntegrityServiceMock.Setup(s => s.CorrectPinsAsync(It.IsAny<IReadOnlyCollection<ChunkPin>>(), It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((IReadOnlyCollection<ChunkPin> pins, PinCheckResult checkResult, CancellationToken _) =>
                 {
+                    var pin = pins.First();
                     if (!checkResult.IsComplete)
                         pin.UpdateProcessed(checkResult.MissingChunks.Concat(checkResult.InvalidChunks), 0);
                     else if (pin.State != ChunkPinState.Succeeded)
@@ -148,10 +149,10 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
         // Tests.
 
         [Fact]
-        public async Task ChecksTheContentOfAReferenceOnceAndCorrectsEveryPinOfIt()
+        public async Task ChecksTheContentOfAReferenceOnceAndCorrectsItsPinsTogether()
         {
             // Setup.
-            //a content uploaded twice with its pin has two pins
+            //a content uploaded twice with its pin, before the pins of a reference were unique, has two pins
             var firstPin = AddPin(ReferenceInvalid);
             var secondPin = AddPin(ReferenceInvalid);
 
@@ -159,7 +160,7 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
             await task.RunAsync(CheckId, CancellationToken.None);
 
             // Assert.
-            //one check and one record for the reference, and each pin brought to what that check found
+            //one check and one record for the reference, and its pins brought together to what that check found
             Assert.Equal(1, check.TotalPins);
             Assert.Equal([ReferenceInvalid], checkedReferences);
             pinIntegrityServiceMock.Verify(
@@ -169,19 +170,14 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
             Assert.Equal(PinCheckOutcome.Invalid, record.Outcome);
             Assert.Equal(1, record.InvalidChunks);
             Assert.Equal(0, record.MissingChunks);
-            Assert.NotEqual(ChunkPinState.Succeeded, firstPin.State);
-            Assert.NotEqual(ChunkPinState.Succeeded, secondPin.State);
             pinIntegrityServiceMock.Verify(
-                s => s.CorrectPinAsync(
-                    It.IsAny<ChunkPin>(),
+                s => s.CorrectPinsAsync(
+                    It.Is<IReadOnlyCollection<ChunkPin>>(pins => pins.ToHashSet().SetEquals(new[] { firstPin, secondPin })),
                     It.Is<PinCheckResult>(r => r.Reference == ReferenceInvalid && r.InvalidChunks.Count == 1),
                     It.IsAny<CancellationToken>()),
-                Times.Exactly(2));
-            pinIntegrityServiceMock.Verify(
-                s => s.CorrectPinAsync(firstPin, It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()),
                 Times.Once);
             pinIntegrityServiceMock.Verify(
-                s => s.CorrectPinAsync(secondPin, It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()),
+                s => s.CorrectPinsAsync(It.IsAny<IReadOnlyCollection<ChunkPin>>(), It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()),
                 Times.Once);
         }
 
@@ -222,8 +218,8 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
             //every pin is brought to what its own check found: one declared succeeded and found whole stays as it is
             Assert.Equal(ChunkPinState.Succeeded, completePin.State);
             pinIntegrityServiceMock.Verify(
-                s => s.CorrectPinAsync(
-                    completePin,
+                s => s.CorrectPinsAsync(
+                    new[] { completePin },
                     It.Is<PinCheckResult>(r => r.Reference == ReferenceComplete && r.IsComplete),
                     It.IsAny<CancellationToken>()),
                 Times.Once);
@@ -231,8 +227,8 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
             Assert.Equal(ChunkPinState.Succeeded, unprocessedPin.State);
             Assert.Equal(3, unprocessedPin.TotPinnedChunks);
             pinIntegrityServiceMock.Verify(
-                s => s.CorrectPinAsync(
-                    unprocessedPin,
+                s => s.CorrectPinsAsync(
+                    new[] { unprocessedPin },
                     It.Is<PinCheckResult>(r => r.Reference == Reference(4) && r.IsComplete && r.TotalChunks == 3),
                     It.IsAny<CancellationToken>()),
                 Times.Once);
@@ -328,11 +324,11 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
             var lockedPin = AddPin(ReferenceComplete, isSucceeded: false);
             AddPin(ReferenceIncomplete);
             var confirmAttempts = 0;
-            pinIntegrityServiceMock.Setup(s => s.CorrectPinAsync(lockedPin, It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()))
-                .Returns((ChunkPin pin, PinCheckResult _, CancellationToken _) =>
+            pinIntegrityServiceMock.Setup(s => s.CorrectPinsAsync(new[] { lockedPin }, It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()))
+                .Returns((IReadOnlyCollection<ChunkPin> _, PinCheckResult _, CancellationToken _) =>
                 {
                     if (++confirmAttempts == 1)
-                        throw new ResourceLockException($"Pin {pin.Id} is locked by another operation");
+                        throw new ResourceLockException($"Pin {lockedPin.Id} is locked by another operation");
                     lockedPin.UpdateProcessed([], 3);
                     return Task.FromResult(lockedPin);
                 });
@@ -374,11 +370,11 @@ namespace Etherna.Beehive.Services.Tasks.Trigger
             var lockedPin = AddPin(ReferenceIncomplete);
             AddPin(ReferenceComplete);
             var resetAttempts = 0;
-            pinIntegrityServiceMock.Setup(s => s.CorrectPinAsync(lockedPin, It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()))
-                .Returns((ChunkPin pin, PinCheckResult _, CancellationToken _) =>
+            pinIntegrityServiceMock.Setup(s => s.CorrectPinsAsync(new[] { lockedPin }, It.IsAny<PinCheckResult>(), It.IsAny<CancellationToken>()))
+                .Returns((IReadOnlyCollection<ChunkPin> _, PinCheckResult _, CancellationToken _) =>
                 {
                     resetAttempts++;
-                    throw new ResourceLockException($"Pin {pin.Id} is locked by another operation");
+                    throw new ResourceLockException($"Pin {lockedPin.Id} is locked by another operation");
                 });
 
             // Action.

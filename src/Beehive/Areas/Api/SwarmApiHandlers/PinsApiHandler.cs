@@ -79,31 +79,30 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
 
                         foreach (var pinnedReference in references)
                         {
-                            // A content uploaded more than once with its pin has a pin per upload: the content is
-                            // checked once, for the one line of its reference, and each pin is brought to what the
-                            // check finds, as a background run of the check does. Bee answers the same line and has
-                            // nothing to bring to it: its pin declares no state. A dry check writes nothing.
+                            // The content is checked once, for the one line of its reference, and the pins of the
+                            // reference are brought to what the check finds, as a background run of the check does: a
+                            // database holds more than one where uploads pinned a content pinned already, before the
+                            // pins of a reference were unique, and the reference keeps one. Bee answers the same line
+                            // and has nothing to bring to it: its pin declares no state. A dry check writes nothing.
                             var pins = await dbContext.ChunkPins.QueryElementsAsync(elements =>
                                 elements.Where(p => p.Reference == pinnedReference)
-                                    .OrderBy(p => p.CreationDateTime)
                                     .ToListAsync(cancellationToken));
                             var checkResult = pins.Count > 0 ?
                                 await pinIntegrityService.CheckPinsAsync(pinnedReference, dry, cancellationToken) :
                                 null;
                             if (checkResult is not null && !dry)
-                                foreach (var pin in pins)
+                            {
+                                try
                                 {
-                                    try
-                                    {
-                                        await pinIntegrityService.CorrectPinAsync(pin, checkResult, cancellationToken);
-                                    }
-                                    catch (ResourceLockException)
-                                    {
-                                        // The pin is in the hands of another operation, which writes what it
-                                        // holds: the line is answered all the same.
-                                        logger.PinCorrectionSkipped(pinnedReference);
-                                    }
+                                    await pinIntegrityService.CorrectPinsAsync(pins, checkResult, cancellationToken);
                                 }
+                                catch (ResourceLockException)
+                                {
+                                    // A pin is in the hands of another operation, which writes what it holds: the
+                                    // line is answered all the same.
+                                    logger.PinCorrectionSkipped(pinnedReference);
+                                }
+                            }
 
                             // A reference beehive doesn't pin answers every count at zero, as bee answers one it
                             // doesn't pin. In a check of every pin, one whose pins were deleted meanwhile has no line.
