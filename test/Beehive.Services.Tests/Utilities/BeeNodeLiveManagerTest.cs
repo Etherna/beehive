@@ -12,10 +12,12 @@
 // You should have received a copy of the GNU Affero General Public License along with Beehive.
 // If not, see <https://www.gnu.org/licenses/>.
 
+using Etherna.Beehive.Domain.Exceptions;
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Services.Helpers;
 using Etherna.Beehive.Services.Options;
 using Etherna.Scrinium.Core;
+using Etherna.SwarmSdk.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -88,6 +90,22 @@ namespace Etherna.Beehive.Services.Utilities
             var failures = logger.Events.ToArray().Where(e => e.EventName == "BeeNodesHeartbeatFailed").ToArray();
             Assert.Equal(2, failures.Length); //the direct round and the first tick of the timer
             Assert.All(failures, e => Assert.Equal(LogLevel.Error, e.Level));
+        }
+
+        [Fact]
+        public void SelectNearestHealthyNodeRefusesWhenNoNodeIsAlive()
+        {
+            // Setup.
+            var beeNode = new BeeNode(new Uri($"http://127.0.0.1:{((IPEndPoint)hungNode.LocalEndpoint).Port}/"), true);
+            ReflectionHelper.SetValue(beeNode, n => n.Id, "nodeA");
+            manager.TryAddBeeNode(beeNode); //not alive until its first heartbeat
+
+            // Action.
+            var exception = Assert.Throws<BeeNodeUnavailableException>(() =>
+                manager.SelectNearestHealthyNode(SwarmHash.Zero));
+
+            // Assert.
+            Assert.Contains("not alive", exception.Message, StringComparison.Ordinal);
         }
 
         [Fact]

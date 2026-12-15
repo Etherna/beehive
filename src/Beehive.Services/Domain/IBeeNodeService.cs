@@ -33,8 +33,6 @@ namespace Etherna.Beehive.Services.Domain
         /// <exception cref="Etherna.Scrinium.Core.Exceptions.ScriniumEntityNotFoundException">No node has the id</exception>
         Task RemoveNodeAsync(string nodeId);
 
-        Task<BeeNode> SelectRandomHealthyNodeAsync();
-
         /// <summary>
         /// Change the api url of a registered node, and whether beehive buys postage batches on it: the node is read
         /// again from its url

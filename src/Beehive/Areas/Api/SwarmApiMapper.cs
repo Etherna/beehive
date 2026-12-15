@@ -46,7 +46,8 @@ namespace Etherna.Beehive.Areas.Api
             //batches
             builder.MapGet("/batches",
                 (IBatchesApiHandler handler) => handler.GetGlobalValidPostageBatchesAsync())
-                .Produces<GlobalPostageBatchesDto>();
+                .Produces<GlobalPostageBatchesDto>()
+                .Produces(StatusCodes.Status503ServiceUnavailable);
             
             //bytes
             builder.MapGet("/bytes/{reference}",

@@ -31,10 +31,6 @@ namespace Etherna.Beehive.Services.Utilities
 
         // Methods.
         Task<BeeNodeLiveInstance> GetBeeNodeLiveInstanceAsync(string nodeId);
-        Task<BeeNodeLiveInstance> SelectHealthyNodeAsync(
-            BeeNodeSelectionMode mode = BeeNodeSelectionMode.RoundRobin,
-            string? selectionContext = null,
-            Func<BeeNodeLiveInstance, Task<bool>>? isValidPredicate = null);
         BeeNodeLiveInstance SelectNearestHealthyNode(SwarmHash hash);
         void StartHealthHeartbeat();
         void StopHealthHeartbeat();

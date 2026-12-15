@@ -153,7 +153,7 @@ namespace Etherna.Beehive.Services.Domain
                 "getGlobalPostageBatches");
 
             if (beeNodeInstance is null)
-                throw new InvalidOperationException("No healthy nodes available for batch read");
+                throw new BeeNodeUnavailableException("No node can read the batches: every node is not alive");
 
             // Get globale batches from node.
             return await beeNodeInstance.Client.GetGlobalValidPostageBatchesAsync();
