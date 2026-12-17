@@ -26,6 +26,7 @@ using Xunit;
 
 namespace Etherna.Beehive.Services.Metrics
 {
+    [Collection("Static Prometheus counters")] //both classes use the purchases with no node, one series for the process: run them one at a time
     public class BeehiveMetricsTest
     {
         // Fields.
@@ -77,6 +78,10 @@ namespace Etherna.Beehive.Services.Metrics
         {
             // Setup.
             var node = NewNode(isBatchCreationEnabled: true);
+            //the purchases with no node have no node id, and the purchase tests increment them: start them unexported, as
+            //in a new process (CreateCounter answers the counter beehive already created)
+            Prometheus.Metrics.CreateCounter("beehive_postage_batch_purchases_total", "", ["node", "result"])
+                .RemoveLabelled("", PostageBatchPurchaseResults.NoNode);
 
             // Action.
             await MetricSamples.ScrapeAsync(registry);

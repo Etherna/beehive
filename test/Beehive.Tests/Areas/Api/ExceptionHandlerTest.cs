@@ -32,6 +32,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -324,9 +325,17 @@ namespace Etherna.Beehive.Areas.Api
 
         private sealed class ListSink : ILogEventSink
         {
+            //the tests of the other classes write on the static logger too, in parallel: keep the events of the test
+            //that created the sink, the flow its value is set in
+            private readonly AsyncLocal<bool> isTestFlow = new() { Value = true };
+
             public List<LogEvent> Events { get; } = [];
 
-            public void Emit(LogEvent logEvent) => Events.Add(logEvent);
+            public void Emit(LogEvent logEvent)
+            {
+                if (isTestFlow.Value)
+                    Events.Add(logEvent);
+            }
         }
 
         private static async Task<(int StatusCode, JsonElement Body)> ExecuteResultAsync(IResult result)
