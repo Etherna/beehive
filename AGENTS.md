@@ -21,7 +21,7 @@ There is no frontend build step: the host has only a minimal Razor Pages landing
 
 Running the app requires a reachable **MongoDB** instance — supply `ConnectionStrings:BeehiveDb` and `ConnectionStrings:HangfireDb` (config or environment), plus `Elastic:Urls` for the Serilog sink and the `ASPNETCORE_ENVIRONMENT` variable. The easiest way to run locally with its dependencies is the Docker Compose sample under [samples/docker-beehive-sample](samples/docker-beehive-sample). `Directory.Build.props` sets `NuGetAuditMode=direct`, so only direct package vulnerabilities are audited.
 
-Docker: `docker build .` (uses `Dockerfile`, which runs `dotnet test` as part of the build stage and exposes port `1633`).
+Docker: `docker build .` (uses `Dockerfile`, which runs `dotnet test` as part of the build stage and exposes port `1633`). The publish stage publishes the host project, `src/Beehive/Beehive.csproj`, never the solution: a solution published with `-o` copies every project into the same folder, the test projects included, and a test dependency can replace an assembly of the host in the image.
 
 ## Architecture
 
