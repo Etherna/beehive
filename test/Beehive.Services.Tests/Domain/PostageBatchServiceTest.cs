@@ -42,6 +42,7 @@ using PostageStamp = Etherna.Beehive.Domain.Models.PostageStamp;
 
 namespace Etherna.Beehive.Services.Domain
 {
+    [Collection("Static Prometheus counters")] //both classes use the purchases with no node, one series for the process: run them one at a time
     public class PostageBatchServiceTest
     {
         // Consts.
@@ -175,7 +176,8 @@ namespace Etherna.Beehive.Services.Domain
         public async Task BuyPostageBatchCountsThePurchasesByNodeAndOutcome()
         {
             // Setup.
-            //the counters are shared by the tests of this class only, which run one at a time
+            //the node counters are shared by the tests of this class only, the one with no node by the metrics tests too:
+            //the collection runs them one at a time
             const string SucceededSeries = "beehive_postage_batch_purchases_total{node=\"nodeA\",result=\"succeeded\"}";
             const string FailedSeries = "beehive_postage_batch_purchases_total{node=\"nodeA\",result=\"failed\"}";
             const string NoNodeSeries = "beehive_postage_batch_purchases_total{node=\"\",result=\"no_node\"}";
