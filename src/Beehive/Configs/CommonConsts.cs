@@ -16,11 +16,13 @@ using Etherna.Beehive.JsonConverters;
 using Etherna.SwarmSdk.JsonConverters;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace Etherna.Beehive.Configs
 {
     internal static class CommonConsts
     {
+        // Consts.
         public const string ChunksMigrationAdminPath = "/admin/chunks-migration";
         public const string DatabaseAdminPath = "/admin/db";
         public const string HangfireAdminPath = "/admin/hangfire";
@@ -28,6 +30,7 @@ namespace Etherna.Beehive.Configs
         public const string PinsAdminPath = "/admin/pins";
         public const string ScalarPath = "/scalar";
         
+        // Fields.
         public static readonly JsonSerializerOptions BeehiveV04JsonSerializerOptions = new()
         {
             Converters =
@@ -42,7 +45,8 @@ namespace Etherna.Beehive.Configs
                 new TimeSpanAsSecondsJsonConverter(),
                 new XDaiValueJsonConverter(NumericFormat.AsString)
             },
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver()
         };
         public static readonly JsonSerializerOptions SwarmJsonSerializerOptions = new()
         {
@@ -68,7 +72,17 @@ namespace Etherna.Beehive.Configs
                 new TimeSpanAsSecondsJsonConverter(),
                 new XDaiValueJsonConverter(NumericFormat.AsString)
             },
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver()
         };
+        
+        // Constructors.
+        static CommonConsts()
+        {
+            //read-only before any use: Results.Json gives a resolver to options that aren't, writing on the shared
+            //instance, and a request serializing with it at that moment makes the write throw
+            BeehiveV04JsonSerializerOptions.MakeReadOnly();
+            SwarmJsonSerializerOptions.MakeReadOnly();
+        }
     }
 }
