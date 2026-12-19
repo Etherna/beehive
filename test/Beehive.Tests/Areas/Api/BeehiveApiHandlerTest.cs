@@ -106,7 +106,7 @@ namespace Etherna.Beehive.Areas.Api
 
             // Assert.
             Assert.Equal(StatusCodes.Status200OK, statusCode);
-            var answeredRecord = Assert.Single(JsonDocument.Parse(body).RootElement.EnumerateArray());
+            var answeredRecord = Assert.Single(JsonElement.Parse(body).EnumerateArray());
             Assert.Equal("record-1", answeredRecord.GetProperty("id").GetString());
             Assert.Equal(JsonValueKind.Null, answeredRecord.GetProperty("isOnNode").ValueKind);
         }
@@ -141,7 +141,7 @@ namespace Etherna.Beehive.Areas.Api
 
             // Assert.
             Assert.Equal(StatusCodes.Status200OK, statusCode);
-            var json = JsonDocument.Parse(body).RootElement;
+            var json = JsonElement.Parse(body);
             Assert.Equal(CheckId, json.GetProperty("id").GetString());
             Assert.Equal("Running", json.GetProperty("state").GetString());
             Assert.Equal(1, json.GetProperty("completePins").GetInt64());
@@ -165,7 +165,7 @@ namespace Etherna.Beehive.Areas.Api
             Assert.Equal(StatusCodes.Status200OK, statusCode);
             Assert.Equal(
                 ["check-2", "check-1"],
-                JsonDocument.Parse(body).RootElement.EnumerateArray().Select(c => c.GetProperty("id").GetString()));
+                JsonElement.Parse(body).EnumerateArray().Select(c => c.GetProperty("id").GetString()));
         }
 
         [Fact]
@@ -205,7 +205,7 @@ namespace Etherna.Beehive.Areas.Api
             Assert.Equal(StatusCodes.Status200OK, statusCode);
             Assert.Equal(
                 ["record-2", "record-1"], //as the service answers them
-                JsonDocument.Parse(body).RootElement.EnumerateArray().Select(r => r.GetProperty("id").GetString()));
+                JsonElement.Parse(body).EnumerateArray().Select(r => r.GetProperty("id").GetString()));
         }
 
         [Fact]
@@ -293,7 +293,7 @@ namespace Etherna.Beehive.Areas.Api
 
             // Assert.
             Assert.Equal(StatusCodes.Status200OK, statusCode);
-            var json = JsonDocument.Parse(body).RootElement;
+            var json = JsonElement.Parse(body);
             Assert.Equal(CheckId, json.GetProperty("id").GetString());
             Assert.Equal(JsonValueKind.String, json.GetProperty("stopRequestedDateTime").ValueKind);
         }

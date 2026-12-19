@@ -35,7 +35,7 @@ services:
     restart: unless-stopped
 
   elasticsearch:
-    image: elasticsearch:9.5.7
+    image: elasticsearch:9.6.0
     environment:
       discovery.type: single-node
       xpack.security.enabled: "false"

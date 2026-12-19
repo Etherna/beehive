@@ -270,6 +270,6 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         /// The message of the error body answered
         /// </summary>
         private static string ReadErrorMessage(HandlerTestEnvironment env) =>
-            JsonDocument.Parse(env.GetResponseBody()).RootElement.GetProperty("message").GetString()!;
+            JsonElement.Parse(env.GetResponseBody()).GetProperty("message").GetString()!;
     }
 }
