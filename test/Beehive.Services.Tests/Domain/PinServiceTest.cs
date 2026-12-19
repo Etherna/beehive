@@ -21,6 +21,8 @@ using Etherna.MongoDB.Driver;
 using Etherna.Scrinium.Core;
 using Etherna.Scrinium.Core.Serialization.Modifiers;
 using Etherna.Scrinium.Core.Utility;
+using Etherna.SwarmSdk.Extensions;
+using Etherna.SwarmSdk.Hashing;
 using Etherna.SwarmSdk.Models;
 using Hangfire;
 using Hangfire.Common;
@@ -102,10 +104,12 @@ namespace Etherna.Beehive.Services.Domain
         public async Task CountsAsMissingAChunkWhoseDocumentIsGoneWhenThePinIsAttached()
         {
             // Setup.
-            //a data chunk document deleted between its fetch and the pinning: the add-to-set finds nothing
+            //a data chunk document deleted between its fetch and the pinning: the add-to-set finds nothing. The last one,
+            //since the traversal reads the beginning of the content again, to tell if it is a manifest, and the store
+            //saves back a chunk it has to ask the node again
             var reference = await TestContents.UploadContentAsync(node.Chunks);
             var pin = NewPin(reference);
-            var goneHash = node.Chunks.AllChunks.Keys.First(h => h != reference.Hash);
+            var goneHash = GetLastDataChunkHash(reference);
             db.SwarmChunksMock.Setup(r => r.TryFindOneAndAddToSetAsync(
                     It.IsAny<FilterDefinition<Chunk>>(),
                     It.IsAny<Expression<Func<Chunk, IEnumerable<ChunkPin>>>>(),
@@ -448,7 +452,7 @@ namespace Etherna.Beehive.Services.Domain
             // Setup.
             //beehive holds the content, one data chunk of it in the chunks of 0.4.0 only, not migrated yet
             var reference = await TestContents.UploadContentAsync(node.Chunks);
-            var legacyChunk = node.Chunks.AllChunks.Values.First(c => c.Hash != reference.Hash);
+            var legacyChunk = node.Chunks.AllChunks[GetLastDataChunkHash(reference)];
             foreach (var chunk in node.Chunks.AllChunks.Values.Where(c => c.Hash != legacyChunk.Hash))
                 db.AddChunk(new Chunk(chunk.Hash, chunk.GetFullPayload(), false));
             var legacyDocument = new LegacyChunk(legacyChunk.Hash, legacyChunk.GetFullPayload(), false);
@@ -607,6 +611,18 @@ namespace Etherna.Beehive.Services.Domain
             Assert.Equal(contentHashes.Count, db.SwarmChunks.Count);
             Assert.Equal(contentHashes, db.SwarmChunks.Select(c => c.Id).ToHashSet());
             Assert.All(db.SwarmChunks, c => Assert.Equal([pin], c.Pins));
+        }
+
+        /// <summary>
+        /// The last data chunk of a content the node holds, found going down the last child of each chunk from its
+        /// root: the same one at every run, where the order of the chunks of the store changes with the process
+        /// </summary>
+        private SwarmHash GetLastDataChunkHash(SwarmReference reference)
+        {
+            var hasher = new Hasher();
+            while (((SwarmCac)node.Chunks.AllChunks[reference.Hash]).Decode(reference, hasher) is SwarmDecodedIntermediateCac chunk)
+                reference = chunk.ChildReferences[^1].Reference;
+            return reference.Hash;
         }
 
         private ChunkPin NewPin(SwarmReference reference)
