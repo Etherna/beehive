@@ -169,6 +169,7 @@ namespace Etherna.Beehive
 
             // Configure Asp.Net Core framework services.
             services.AddCors();
+            services.AddHealthChecks(); //no check registered, see the mapping of /livez
             services.AddOpenApi("beehive04", options =>
             {
                 options.AddDocumentTransformer(new BeehiveDocumentTransformer());
@@ -384,6 +385,13 @@ namespace Etherna.Beehive
             BeehiveMetrics.ExportBeeNodes(
                 app.Services.GetRequiredService<IBeeNodeLiveManager>(),
                 Prometheus.Metrics.DefaultRegistry);
+
+            // Add the liveness of the container, asked by the HEALTHCHECK of the image.
+            // It answers 200 as long as the request pipeline does, and depends on nothing else: with a check on the db
+            // or on the nodes, an outage of theirs would restart every replica. The clients have /health and /readiness.
+            // Only the localhost host reaches it, any other one gets 404. AllowedHosts must admit localhost in every
+            // environment, or the host filtering answers 400 and the container restarts in a loop.
+            app.MapHealthChecks("/livez").RequireHost("localhost");
 
             // Add Hangfire.
             app.UseHangfireDashboard(
