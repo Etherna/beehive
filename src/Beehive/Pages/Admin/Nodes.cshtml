@@ -5,7 +5,7 @@
 }
 
 <h1>Nodes</h1>
-<p class="text-muted">
+<p class="text-body-secondary">
     The bee nodes beehive manages, as the last heartbeat read them: every 10 seconds each node is asked whether it is
     alive, and for its status. A node is isolated when it is connected to fewer than @Model.MinConnectedPeers peers,
     is not reachable by its peers, or doesn't answer: the chunk pushes and the batch purchases skip it until it is back
@@ -50,12 +50,12 @@
             <tr>
                 <td>
                     <span class="font-monospace">@node.Id</span>
-                    <div class="text-muted text-break">@node.Client.NodeUrl</div>
+                    <div class="text-body-secondary text-break">@node.Client.NodeUrl</div>
                 </td>
                 <td>
                     @if (!isRead)
                     {
-                        <span class="text-muted">not read yet</span>
+                        <span class="text-body-secondary">not read yet</span>
                     }
                     else if (status.IsAlive)
                     {
@@ -70,7 +70,7 @@
                 <td>
                     @if (!isRead)
                     {
-                        <span class="text-muted">not read yet</span>
+                        <span class="text-body-secondary">not read yet</span>
                     }
                     else if (status.IsIsolated)
                     {
@@ -83,7 +83,7 @@
                     }
                     @if (status.ConnectedPeers is { } connectedPeers)
                     {
-                        <div class="text-muted">
+                        <div class="text-body-secondary">
                             @connectedPeers connected peers, @(status.IsReachable == true ? "reachable" : "not reachable")@(status.IsWarmingUp == true ? ", warming up" : ""),
                             storage radius @status.StorageRadius
                         </div>
@@ -100,7 +100,7 @@
                 <td>
                     @if (node.IsDevNode)
                     {
-                        <span class="text-muted">the emulated dev node, standing in while no node is registered</span>
+                        <span class="text-body-secondary">the emulated dev node, standing in while no node is registered</span>
                     }
                     else
                     {

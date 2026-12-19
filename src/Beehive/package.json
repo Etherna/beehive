@@ -1,0 +1,30 @@
+{
+  "name": "beehive",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build-js": "esbuild Static/js/site.js --bundle --minify --format=iife --outdir=wwwroot/dist/js --entry-names=[name] --log-level=warning",
+    "build-css": "sass Static/scss/site.scss:wwwroot/dist/css/site.css --style=compressed --no-source-map --quiet-deps --silence-deprecation=import,global-builtin,color-functions,if-function && postcss wwwroot/dist/css/site.css --use autoprefixer --replace --no-map",
+    "build": "npm run build-js && npm run build-css",
+    "watch": "esbuild Static/js/site.js --bundle --format=iife --outdir=wwwroot/dist/js --entry-names=[name] --watch",
+    "watch-css": "sass --watch Static/scss/site.scss:wwwroot/dist/css/site.css --quiet-deps --silence-deprecation=import,global-builtin,color-functions,if-function"
+  },
+  "browserslist": [
+    "defaults"
+  ],
+  "dependencies": {
+    "@popperjs/core": "2.11.8",
+    "bootstrap": "5.3.9"
+  },
+  "devDependencies": {
+    "autoprefixer": "10.7.1",
+    "esbuild": "0.28.2",
+    "postcss": "8.5.35",
+    "postcss-cli": "12.0.0",
+    "sass": "1.109.0"
+  },
+  "allowScripts": {
+    "esbuild": false,
+    "@parcel/watcher": false
+  }
+}

@@ -14,7 +14,7 @@
 }
 
 <h1>Chunks migration</h1>
-<p class="text-muted">
+<p class="text-body-secondary">
     The migration of the chunks still in the deprecated stores, the chunks collection and the GridFS bucket, to the
     chunks keyed by hash. A migrated chunk leaves its deprecated store: a new migration goes on with what is left.
     Every chunk is verified against its hash before it is moved: one that doesn't verify, or can't be read, is
@@ -32,7 +32,7 @@
         <p>
             Chunks collection: <strong>@Model.DeprecatedChunks.LegacyChunks</strong> documents,
             GridFS bucket: <strong>@Model.DeprecatedChunks.GridFsFiles</strong> files
-            <span class="text-muted">(as estimated by the db)</span>.
+            <span class="text-body-secondary">(as estimated by the db)</span>.
         </p>
         <form method="post" asp-page-handler="Start">
             <button class="btn btn-outline-primary btn-sm" type="submit">Start a migration</button>
@@ -43,7 +43,7 @@
 <h5>Migrations</h5>
 @if (Model.Migrations.Count == 0)
 {
-    <p class="text-muted">No migration was ever started.</p>
+    <p class="text-body-secondary">No migration was ever started.</p>
 }
 else
 {
@@ -82,7 +82,7 @@ else
                         {
                             @if (migration.StopRequestedDateTime.HasValue)
                             {
-                                <span class="text-muted">stop asked @migration.StopRequestedDateTime.Value.ToString("u")</span>
+                                <span class="text-body-secondary">stop asked @migration.StopRequestedDateTime.Value.ToString("u")</span>
                             }
                             else
                             {

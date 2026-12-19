@@ -44,4 +44,34 @@
     <None Include="..\..\README.md" />
   </ItemGroup>
 
+  <!-- The npm bundle is listed by AddNpmBundleToContent: the Content items of the SDK are listed when the project is
+       evaluated, before npm writes it, and before the Clean of a rebuild deletes it. -->
+  <ItemGroup>
+    <Content Remove="wwwroot\dist\**" />
+    <Content Update="package.json;package-lock.json" CopyToPublishDirectory="Never" />
+    <NpmBundleInput Include="Static\**;package.json;package-lock.json;node_modules\.package-lock.json" />
+    <NpmBundleOutput Include="wwwroot\dist\css\site.css;wwwroot\dist\js\site.js" />
+    <NpmBundleStamp Include="$(BaseIntermediateOutputPath)npm-bundle.stamp" />
+  </ItemGroup>
+
+  <Target Name="NpmInstall" Condition="'$(DesignTimeBuild)' != 'true'" Inputs="package.json;package-lock.json" Outputs="node_modules\.package-lock.json">
+    <Exec Command="npm ci" />
+  </Target>
+
+  <Target Name="NpmBundle" Condition="'$(DesignTimeBuild)' != 'true'" DependsOnTargets="NpmInstall" Inputs="@(NpmBundleInput)" Outputs="@(NpmBundleOutput);@(NpmBundleStamp)">
+    <Exec Command="npm run build" />
+    <Touch Files="@(NpmBundleOutput)" />
+    <Touch Files="@(NpmBundleStamp)" AlwaysCreate="true" />
+  </Target>
+
+  <Target Name="AddNpmBundleToContent" Condition="'$(DesignTimeBuild)' != 'true'" DependsOnTargets="NpmBundle" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <Content Include="@(NpmBundleOutput)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="CleanNpmBundle" AfterTargets="Clean">
+    <RemoveDir Directories="wwwroot\dist" />
+  </Target>
+
 </Project>
