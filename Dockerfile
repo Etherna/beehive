@@ -17,6 +17,13 @@ FROM build AS publish
 RUN dotnet publish "src/Beehive/Beehive.csproj" -c Release -o /app/publish
 
 FROM base AS final
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=publish /app/publish .
+# Liveness of the process only: /livez depends on nothing else, and answers the localhost host only.
+# A deployment moving beehive to another port overrides the test.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD curl -fsS http://localhost:1633/livez || exit 1
 ENTRYPOINT ["dotnet", "Beehive.dll"]
