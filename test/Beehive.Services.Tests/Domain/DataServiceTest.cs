@@ -368,7 +368,7 @@ namespace Etherna.Beehive.Services.Domain
         public async Task UploadQueuesTheRefsOfItsChunksInBoundedBatches()
         {
             // Setup.
-            //a content of one chunk more than a batch of refs
+            //a content of one chunk more than a batch of refs, and than a write of the chunk store
             var chunksCount = DataService.PushRefsCreationBatchSize + 1;
             List<SwarmHash> uploadedHashes = [];
             List<PushingChunkRef[]> createdBatches = [];
@@ -431,11 +431,12 @@ namespace Etherna.Beehive.Services.Domain
             Assert.Equal(chunksCount, queuedRefs.Count);
             Assert.Equal(uploadedHashes.ToHashSet(), queuedRefs.Select(r => r.Hash).ToHashSet());
             Assert.All(queuedRefs, r => Assert.Equal(BatchId, r.BatchId));
-            //the chunks leave the db context before the stamps and the refs are created, and so does each batch of
-            //refs before the next one: no creation compares again the models of the ones before it. The push service
-            //is signaled as each batch of refs is queued, never before
+            //the chunks of a write leave the db context before the next one, and so does each batch of refs: no
+            //creation compares again the models of the ones before it. The push service is signaled as each batch of
+            //refs is queued, never before
             Assert.Equal(
                 [
+                    "scope starts", "chunks", "scope ends",
                     "scope starts", "chunks", "scope ends",
                     "stamps",
                     "scope starts", "refs", "scope ends", "push signaled",

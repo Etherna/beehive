@@ -44,8 +44,9 @@ namespace Etherna.Beehive.Services.Utilities
     /// the pins of the saved one. Chunks are inserted optimistically, the db read only after a refused insert. The deprecated stores (the chunks of 0.4.0 and the GridFS bucket before them) are
     /// read after it, never written but for the pins of the chunks they hold.
     /// The saving buffer is written by its flushes only: when it is full, right after a read from the nodes, and when
-    /// the owner asks. The dispose writes nothing, and drops the chunks not flushed: an owner failing before its flush
-    /// leaves none of them on the db.
+    /// the owner asks. A flush writes a buffer length of chunks at a time, each in its own transaction, and the chunks
+    /// written leave the db context. The dispose writes nothing, and drops the chunks not flushed: an owner failing
+    /// before its flush leaves none of them on the db.
     /// A chunk the db refuses fails the operation writing it: the write exception propagates, the chunks stay in
     /// the saving buffer, readable, and the store doesn't write again: every further add or flush throws the same
     /// failure at once, without a db round trip.
@@ -65,7 +66,15 @@ namespace Etherna.Beehive.Services.Utilities
         : ReadOnlyChunkStoreBase, IAsyncDisposable, IChunkStore, IDisposable, IProximityAwareChunkStore
     {
         // Consts.
-        public const int DefaultSavingBufferLength = 26000; //~100MB of data + intermediate chunks
+        /// <summary>
+        /// The chunks buffered before a write, and the most written in one transaction
+        /// </summary>
+        /// <remarks>
+        /// A transaction lives in the cache of MongoDB until its commit, and one that doesn't fit it never
+        /// commits. Measured with chunks of 4 KB: a cache of 256 MB, the smallest MongoDB takes by default, holds
+        /// a transaction of 9,000 chunks and not one of 10,000; a cache of 1 GB one of 20,000 and not one of 22,000.
+        /// </remarks>
+        public const int DefaultSavingBufferLength = 5000;
         
         // Fields.
         private readonly ConcurrentDictionary<SwarmHash, Chunk> chunkSavingBuffer = new();
@@ -99,66 +108,18 @@ namespace Etherna.Beehive.Services.Utilities
             {
                 chunkSavingBuffer.TryAdd(chunk.Hash, domainChunk);
                 if (chunkSavingBuffer.Count >= savingBufferLength)
-                    await FlushSaveAsync();
+                    await FlushSaveAsync(savingBufferLength);
             }
             else
-            {
-                try
-                {
-                    await dbContext.SwarmChunks.CreateAsync([domainChunk], cancellationToken);
-                }
-                catch (Exception e)
-                {
-                    writeFailure = ExceptionDispatchInfo.Capture(e);
-                    throw;
-                }
-            }
+                await WriteAsync([domainChunk], cancellationToken);
 
             return true;
         }
         
-        public async Task FlushSaveAsync()
-        {
-            /*
-             * Use flush semaphore to avoid concurrent flushing requests.
-             * This could happen if a burst of chunks is wrote faster than the buffer to flush chunks.
-             * Each time that the buffer size is larger than the max size, flush is invoked. But if another flush
-             * is already operating, we don't want to split the flush work in different db requests.
-             *
-             * Wait and don't skip because exiting from a flush we need to be sure that all the already present chunks
-             * have been written on db.
-             */
-            await flushSemaphore.WaitAsync();
-
-            try
-            {
-                // A store whose write failed doesn't write again.
-                writeFailure?.Throw();
-
-                // Don't create on db with no chunks.
-                var chunks = chunkSavingBuffer.Values.ToArray();
-                if (chunks.Length == 0)
-                    return;
-                
-                // Write on db before to remove from buffer. This permits to have chunks available always.
-                // A failed write keeps them in the buffer and marks the store: no further write.
-                try
-                {
-                    await dbContext.SwarmChunks.CreateAsync(chunks, CancellationToken.None);
-                }
-                catch (Exception e)
-                {
-                    writeFailure = ExceptionDispatchInfo.Capture(e);
-                    throw;
-                }
-                foreach (var chunk in chunks)
-                    chunkSavingBuffer.TryRemove(chunk.Id, out _);
-            }
-            finally
-            {
-                flushSemaphore.Release();
-            }
-        }
+        /// <summary>
+        /// Write on the db every chunk in the saving buffer
+        /// </summary>
+        public Task FlushSaveAsync() => FlushSaveAsync(1);
 
         public override async Task<SwarmChunk> GetAsync(SwarmHash hash, CancellationToken cancellationToken = default)
         {
@@ -370,6 +331,48 @@ namespace Etherna.Beehive.Services.Utilities
         }
         
         // Helpers.
+        /// <summary>
+        /// Write the saving buffer on the db, a buffer length of chunks at a time, while it holds a number of them
+        /// </summary>
+        /// <param name="minBufferedChunks">The buffered chunks under which nothing is written</param>
+        private async Task FlushSaveAsync(int minBufferedChunks)
+        {
+            /*
+             * Use flush semaphore to avoid concurrent flushing requests.
+             * This could happen if a burst of chunks is wrote faster than the buffer to flush chunks: every add
+             * finding the buffer full invokes a flush, and waits here the one already operating.
+             *
+             * Wait and don't skip because exiting from a flush we need to be sure that all the already present chunks
+             * have been written on db. The adds waiting a full buffer find it written, and leave the chunks added
+             * meanwhile to the next full buffer, instead of writing them in as many small transactions.
+             */
+            await flushSemaphore.WaitAsync();
+
+            try
+            {
+                // A store whose write failed doesn't write again.
+                writeFailure?.Throw();
+
+                while (chunkSavingBuffer.Count >= minBufferedChunks)
+                {
+                    var chunks = chunkSavingBuffer
+                        .Take(savingBufferLength)
+                        .Select(p => p.Value)
+                        .ToArray();
+
+                    // Write on db before to remove from buffer. This permits to have chunks available always.
+                    // A failed write keeps them in the buffer.
+                    await WriteAsync(chunks, CancellationToken.None);
+                    foreach (var chunk in chunks)
+                        chunkSavingBuffer.TryRemove(chunk.Id, out _);
+                }
+            }
+            finally
+            {
+                flushSemaphore.Release();
+            }
+        }
+
         private static SwarmChunk ToSwarmChunk(SwarmHash hash, ReadOnlyMemory<byte> payload, bool isSoc) =>
             isSoc ?
                 SwarmSoc.BuildFromBytes(hash, payload, new SwarmChunkBmt()) :
@@ -483,6 +486,26 @@ namespace Etherna.Beehive.Services.Utilities
             foreach (var chunk in chunks)
                 await AddAsync(chunk, cancellationToken);
             await FlushSaveAsync();
+        }
+
+        /// <summary>
+        /// Create chunks on the db in one transaction. A failure marks the store: no further write
+        /// </summary>
+        private async Task WriteAsync(Chunk[] chunks, CancellationToken cancellationToken)
+        {
+            // The chunks leave the db context once created, as nothing reads them from it: every creation ends with
+            // a save of the db context, which compares each model created on it with its document.
+            using var transientModels = dbContext.StartTransientModelsScope();
+
+            try
+            {
+                await dbContext.SwarmChunks.CreateAsync(chunks, cancellationToken);
+            }
+            catch (Exception e)
+            {
+                writeFailure = ExceptionDispatchInfo.Capture(e);
+                throw;
+            }
         }
     }
 }
