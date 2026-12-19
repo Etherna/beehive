@@ -295,6 +295,38 @@ namespace Etherna.Beehive.Services.Utilities
             Assert.Equal(heldChunk.Hash, Assert.Single(db.SwarmChunks).Id); //nothing saved
         }
 
+        [Fact]
+        public async Task WritesAFullBufferABufferLengthOfChunksAtATime()
+        {
+            // Setup.
+            //the first write is held until every chunk is buffered: the ones added meanwhile wait behind it
+            List<SwarmHash[]> writes = [];
+            var firstWrite = new TaskCompletionSource();
+            db.SwarmChunksMock.Setup(r => r.CreateAsync(It.IsAny<IEnumerable<Chunk>>(), It.IsAny<CancellationToken>()))
+                .Returns((IEnumerable<Chunk> written, CancellationToken _) =>
+                {
+                    writes.Add(written.Select(c => c.Id).ToArray());
+                    return firstWrite.Task;
+                });
+            var chunks = Enumerable.Range(0, 8).Select(NewChunk).ToArray();
+            await using var store = NewStore(savingBufferLength: 3);
+
+            // Action.
+            var adds = chunks.Select(c => store.AddAsync(c, TestContext.Current.CancellationToken)).ToArray();
+            firstWrite.SetResult();
+            await Task.WhenAll(adds);
+            var writesOfTheAdds = writes.Select(w => w.Length).ToArray();
+            await store.FlushSaveAsync();
+
+            // Assert.
+            //the adds write full buffers only, and the chunks left wait the flush of the owner
+            Assert.Equal([3, 3], writesOfTheAdds);
+            Assert.Equal([3, 3, 2], writes.Select(w => w.Length));
+            Assert.Equal( //each chunk once
+                chunks.Select(c => c.Hash).Order(),
+                writes.SelectMany(w => w).Order());
+        }
+
         // Helpers.
         /// <summary>
         /// A content addressed chunk, as an upload would build it

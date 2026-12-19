@@ -126,9 +126,7 @@ namespace Etherna.Beehive.Services.Domain
             ChunkPin? referencePin = null;
             try
             {
-                // Upload. The chunks it creates leave the db context once the chunking ends: every creation ends with
-                // a save of the db context, which compares each model created on it with its document.
-                using (dbContext.StartTransientModelsScope())
+                // Upload.
                 await using (
                     var dbChunkStore = new BeehiveChunkStore(
                         beeNodeLiveManager,
