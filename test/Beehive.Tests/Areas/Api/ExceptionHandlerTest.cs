@@ -54,7 +54,19 @@ namespace Etherna.Beehive.Areas.Api
 
                     //the node did not complete the call within the bound of its operation
                     (new SwarmClientTimeoutException("SwarmClient.GetChunkAsync", TimeSpan.FromSeconds(120), null),
-                        StatusCodes.Status504GatewayTimeout, "SwarmClient.GetChunkAsync did not complete within 120 s")
+                        StatusCodes.Status504GatewayTimeout, "SwarmClient.GetChunkAsync did not complete within 120 s"),
+
+                    //chunks of a content not fetched because their reads failed, one or more: the sdk gives the failures
+                    //as the cause of the not found, with the chunk they belong to (a download) or without (a pinning)
+                    (new SwarmChunkChildrenNotFoundException(
+                            new SwarmReference(SwarmHash.Zero, null),
+                            new SwarmChunksNotFoundException([], "not fetched", new SwarmClientTimeoutException(
+                                "SwarmClient.GetChunkAsync", TimeSpan.FromSeconds(120), null))),
+                        StatusCodes.Status504GatewayTimeout, "SwarmClient.GetChunkAsync did not complete within 120 s"),
+                    (new SwarmChunksNotFoundException([], "not fetched", new AggregateException(
+                            new HttpRequestException("Connection refused (node:1633)"),
+                            new BeeNodeUnavailableException("No node can read the chunk"))),
+                        StatusCodes.Status503ServiceUnavailable, "Connection refused (node:1633)")
                 };
 
                 return tests.Select(t => new object[] { t.Exception, t.ExpectedStatusCode, t.ExpectedMessage });

@@ -13,6 +13,7 @@
 // If not, see <https://www.gnu.org/licenses/>.
 
 using Etherna.Beehive.Areas.Api;
+using Etherna.Beehive.Domain.Exceptions;
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Persistence.Repositories;
@@ -104,8 +105,8 @@ namespace Etherna.Beehive.Helpers
             BeeNodeLiveInstance[] healthyNodes = node is null ? [] : [node];
             var beeNodeLiveManagerMock = new Mock<IBeeNodeLiveManager>();
             beeNodeLiveManagerMock.Setup(m => m.HealthyNodes).Returns(healthyNodes);
-            if (node is not null)
-                beeNodeLiveManagerMock.Setup(m => m.SelectNearestHealthyNode(It.IsAny<SwarmHash>())).Returns(node);
+            beeNodeLiveManagerMock.Setup(m => m.SelectNearestHealthyNode(It.IsAny<SwarmHash>()))
+                .Returns(() => node ?? throw new BeeNodeUnavailableException("No node can read the chunk: every node is not alive"));
             BeeNodeLiveManager = beeNodeLiveManagerMock.Object;
 
             HttpContext = new DefaultHttpContext
@@ -172,9 +173,10 @@ namespace Etherna.Beehive.Helpers
         }
 
         /// <summary>
-        /// A bee node alive for the live manager, serving the chunks of the given store and bee's 404 for the others
+        /// A bee node alive for the live manager, serving the chunks of the given store and bee's 404 for the others,
+        /// or the given status for a node that fails its reads
         /// </summary>
-        public static BeeNodeLiveInstance NewAliveNode(MemoryChunkStore chunks)
+        public static BeeNodeLiveInstance NewAliveNode(MemoryChunkStore chunks, int missingChunkStatusCode = 404)
         {
             ArgumentNullException.ThrowIfNull(chunks);
 
@@ -197,9 +199,9 @@ namespace Etherna.Beehive.Helpers
                     CancellationToken cancellationToken) =>
                     await chunks.TryGetAsync(hash, cancellationToken) ??
                     throw new SwarmSdkApiException(
-                        "The HTTP status code of the response was not expected (404).",
-                        404,
-                        $$$"""{"code":404,"message":"chunk {{{hash}}}"}""",
+                        $"The HTTP status code of the response was not expected ({missingChunkStatusCode}).",
+                        missingChunkStatusCode,
+                        $$$"""{"code":{{{missingChunkStatusCode}}},"message":"chunk {{{hash}}}"}""",
                         new Dictionary<string, IEnumerable<string>>(),
                         null));
 
@@ -216,14 +218,17 @@ namespace Etherna.Beehive.Helpers
         /// <summary>
         /// A random content hashed with the sdk pipeline, its chunks in the given store
         /// </summary>
-        public static async Task<(SwarmReference Reference, byte[] Content)> NewContentAsync(int size, MemoryChunkStore chunks)
+        public static async Task<(SwarmReference Reference, byte[] Content)> NewContentAsync(
+            int size,
+            MemoryChunkStore chunks,
+            RedundancyLevel redundancyLevel = RedundancyLevel.None)
         {
             var content = new byte[size];
             RandomNumberGenerator.Fill(content);
             using var hasherPipeline = HasherPipelineBuilder.BuildNewHasherPipeline(
                 chunks,
                 new FakePostageStamper(),
-                RedundancyLevel.None,
+                redundancyLevel,
                 false,
                 0,
                 null);

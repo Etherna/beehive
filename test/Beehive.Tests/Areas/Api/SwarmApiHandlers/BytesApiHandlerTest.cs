@@ -43,11 +43,11 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         public async Task DownloadAnswersNotFoundWhenAChunkIsMissingOnTheFirstRead()
         {
             // Setup.
-            //beehive holds the root chunk of a content and none of its data chunks, and no healthy node can be asked
+            //beehive holds the root chunk of a content and none of its data chunks, and the healthy node doesn't find them
             var chunks = new MemoryChunkStore();
             var (reference, _) = await HandlerTestEnvironment.NewContentAsync(10 * 1024, chunks);
             var dataChunkHashes = HandlerTestEnvironment.ChildHashesOf(reference, chunks);
-            var env = new HandlerTestEnvironment();
+            var env = new HandlerTestEnvironment(HandlerTestEnvironment.NewAliveNode(new MemoryChunkStore()));
             env.DbChunks.Add(HandlerTestEnvironment.DocumentOf(chunks.AllChunks[reference.Hash]));
             var handler = NewHandler(env);
 
@@ -86,15 +86,52 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             Assert.Empty(env.GetResponseBody());
         }
 
+        [Theory]
+        [InlineData(RedundancyStrategy.None, false)]
+        [InlineData(RedundancyStrategy.None, true)]
+        [InlineData(RedundancyStrategy.Data, false)]
+        [InlineData(RedundancyStrategy.Data, true)]
+        [InlineData(RedundancyStrategy.Prox, false)]
+        [InlineData(RedundancyStrategy.Prox, true)]
+        [InlineData(RedundancyStrategy.Race, false)]
+        [InlineData(RedundancyStrategy.Race, true)]
+        public async Task DownloadAnswersServiceUnavailableWhenNoNodeCanReadItsChunks(
+            RedundancyStrategy redundancyStrategy,
+            bool isNodeAlive)
+        {
+            // Setup.
+            //beehive holds the root chunk of a content and none of its children: no healthy node can be asked for
+            //them, or the one asked fails its reads. Nobody said the chunks don't exist. The content has parities, or
+            //the sdk would read it with the Data strategy whichever is asked
+            var chunks = new MemoryChunkStore();
+            var (reference, _) = await HandlerTestEnvironment.NewContentAsync(10 * 1024, chunks, RedundancyLevel.Medium);
+            var env = new HandlerTestEnvironment(isNodeAlive ?
+                HandlerTestEnvironment.NewAliveNode(new MemoryChunkStore(), StatusCodes.Status500InternalServerError) :
+                null);
+            env.DbChunks.Add(HandlerTestEnvironment.DocumentOf(chunks.AllChunks[reference.Hash]));
+            var handler = NewHandler(env);
+
+            // Action.
+            await env.ExecuteSwarmApiAsync(() => handler.DownloadBytesAsync(reference, RedundancyLevel.Medium, redundancyStrategy, false));
+
+            // Assert.
+            //whichever way the sdk reads the children: together, one by one, or the nearest to the nodes there are
+            Assert.Equal(StatusCodes.Status503ServiceUnavailable, env.HttpContext.Response.StatusCode);
+            Assert.StartsWith(
+                isNodeAlive ? "chunk " : "No node can read the chunk", //the reason of the node, or why none can
+                ReadErrorMessage(env),
+                StringComparison.Ordinal);
+        }
+
         [Fact]
         public async Task DownloadOfARangeAnswersNotFoundWhenItsFirstChunkIsMissing()
         {
             // Setup.
-            //beehive holds the root chunk and the first two data chunks of a 10 KiB content, not the third, and no healthy node can be asked
+            //beehive holds the root chunk and the first two data chunks of a 10 KiB content, not the third, and the healthy node doesn't find it
             var chunks = new MemoryChunkStore();
             var (reference, _) = await HandlerTestEnvironment.NewContentAsync(10 * 1024, chunks);
             var dataChunkHashes = HandlerTestEnvironment.ChildHashesOf(reference, chunks);
-            var env = new HandlerTestEnvironment();
+            var env = new HandlerTestEnvironment(HandlerTestEnvironment.NewAliveNode(new MemoryChunkStore()));
             foreach (var hash in new[] { reference.Hash, dataChunkHashes[0], dataChunkHashes[1] })
                 env.DbChunks.Add(HandlerTestEnvironment.DocumentOf(chunks.AllChunks[hash]));
             env.HttpContext.Request.Headers.Range = "bytes=9000-"; //starts inside the third chunk

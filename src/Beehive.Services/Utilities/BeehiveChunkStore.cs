@@ -12,11 +12,11 @@
 // You should have received a copy of the GNU Affero General Public License along with Beehive.
 // If not, see <https://www.gnu.org/licenses/>.
 
+using Etherna.Beehive.Domain.Exceptions;
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
 using Etherna.Beehive.Services.Extensions;
 using Etherna.Beehive.Services.Utilities.Models;
-using Etherna.MongoDB.Driver;
 using Etherna.MongoDB.Driver.GridFS;
 using Etherna.MongoDB.Driver.Linq;
 using Etherna.Scrinium.Core.Serialization.Modifiers;
@@ -24,12 +24,12 @@ using Etherna.Scrinium.Core.Utility;
 using Etherna.SwarmSdk.Models;
 using Etherna.SwarmSdk.Stores;
 using Microsoft.Extensions.Logging;
-using System.Runtime.ExceptionServices;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -38,8 +38,9 @@ namespace Etherna.Beehive.Services.Utilities
     /// <summary>
     /// The chunk store over beehive's db, falling back on the bee nodes for the chunks it doesn't hold: one node
     /// per chunk among the healthy ones, or the given source node only. A node's not found is final: the node
-    /// already searched the network. What a node serves is saved in the db at once, with
-    /// <paramref name="onSavingChunk"/> applied.
+    /// already searched the network. With no healthy node to ask, a read of chunks the db doesn't hold fails with
+    /// <see cref="BeeNodeUnavailableException"/>: it says nothing about the chunks. What a node serves is saved in the
+    /// db at once, with <paramref name="onSavingChunk"/> applied.
     /// The db holds one document per chunk, keyed by its hash: a chunk held already is not created again, it takes
     /// the pins of the saved one. Chunks are inserted optimistically, the db read only after a refused insert. The deprecated stores (the chunks of 0.4.0 and the GridFS bucket before them) are
     /// read after it, never written but for the pins of the chunks they hold.
@@ -242,14 +243,14 @@ namespace Etherna.Beehive.Services.Utilities
         /// the source node, or the healthy nodes, a chunk read alone from the one nearest to it. None when the store
         /// doesn't read from the nodes, which fails the strategy
         /// </summary>
+        /// <exception cref="BeeNodeUnavailableException">No healthy node can be asked: the strategy fails for it, and
+        /// not as if the chunks were not found</exception>
         public Task<IReadOnlyCollection<SwarmOverlayAddress>> GetNodeOverlaysAsync(
             CancellationToken cancellationToken = default)
         {
             IReadOnlyCollection<SwarmOverlayAddress> overlays = !readFromNodes ? [] :
                 sourceNode is not null ? sourceNode.Status.Addresses is { } addresses ? [addresses.Overlay] : [] :
-                [.. beeNodeLiveManager.HealthyNodes
-                    .Where(n => n.Status.Addresses != null)
-                    .Select(n => n.Status.Addresses!.Overlay)];
+                [.. GetHealthyNodes().Select(n => n.Status.Addresses!.Overlay)];
             return Task.FromResult(overlays);
         }
 
@@ -427,12 +428,9 @@ namespace Etherna.Beehive.Services.Utilities
                 return foundOnSourceNode;
             }
             
-            var healthyNodes = beeNodeLiveManager.HealthyNodes
-                .Where(n => n.Status.Addresses != null)
-                .OrderBy(n => n.Status.Addresses!.Overlay).ToArray();
-
-            if (healthyNodes.Length == 0)
-                return new Dictionary<SwarmHash, SwarmChunk>();
+            var healthyNodes = GetHealthyNodes()
+                .OrderBy(n => n.Status.Addresses!.Overlay)
+                .ToArray();
 
             // Each node is asked the partition of the hashes nearest to it.
             var hashesByNode = new Dictionary<BeeNodeLiveInstance, List<SwarmHash>>();
@@ -456,6 +454,20 @@ namespace Etherna.Beehive.Services.Utilities
 
             await SaveFetchedChunksAsync(found.Values, cancellationToken);
             return found;
+        }
+
+        /// <summary>
+        /// The healthy nodes whose overlay address is known. None is a condition of the cluster, not an answer about
+        /// the chunks to read: it fails as the selection of the node of a single chunk does
+        /// </summary>
+        private BeeNodeLiveInstance[] GetHealthyNodes()
+        {
+            var healthyNodes = beeNodeLiveManager.HealthyNodes
+                .Where(n => n.Status.Addresses != null)
+                .ToArray();
+            if (healthyNodes.Length == 0)
+                throw new BeeNodeUnavailableException("No node can read the chunk: every node is not alive, or its overlay address is not known yet");
+            return healthyNodes;
         }
 
         /// <summary>
