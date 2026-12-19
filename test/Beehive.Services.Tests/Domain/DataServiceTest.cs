@@ -19,11 +19,12 @@ using Etherna.Beehive.Services.Utilities;
 using Etherna.MongoDB.Driver;
 using Etherna.Scrinium.Core.Repositories;
 using Etherna.Scrinium.Core.Serialization.Modifiers;
+using Etherna.SwarmSdk.Exceptions;
 using Etherna.SwarmSdk.Hashing;
 using Etherna.SwarmSdk.Hashing.Postage;
 using Etherna.SwarmSdk.Hashing.Signer;
 using Etherna.SwarmSdk.Models;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Moq;
 using System;
 using System.Collections.Generic;
@@ -48,6 +49,7 @@ namespace Etherna.Beehive.Services.Domain
         private readonly List<FakeResourceLockLease> batchLeases = [];
         private readonly Mock<IRepository<PushingChunkRef, string>> chunkPushQueueMock = new();
         private readonly InMemoryBeehiveDb db = new();
+        private readonly CapturingLogger<DataService> logger = new();
         private readonly Mock<IPinService> pinServiceMock = new();
         private readonly Mock<IPostageBatchService> postageBatchServiceMock = new();
         private readonly Mock<IPushChunksSignaler> pushChunksSignalerMock = new();
@@ -89,7 +91,7 @@ namespace Etherna.Beehive.Services.Domain
             service = new DataService(
                 new Mock<IBeeNodeLiveManager>().Object,
                 db.DbContext,
-                NullLogger<DataService>.Instance,
+                logger,
                 pinServiceMock.Object,
                 postageBatchServiceMock.Object,
                 pushChunksSignalerMock.Object,
@@ -97,6 +99,65 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         // Tests.
+
+        [Fact]
+        public async Task UploadFailingAnswersItsFailureWhenItsPinCannotBeDeletedEither()
+        {
+            // Setup.
+            //the db refuses the chunks, and the delete of the pin
+            var dbFailure = new MongoException("db down");
+            db.SwarmChunksMock.Setup(r => r.CreateAsync(It.IsAny<IEnumerable<Chunk>>(), It.IsAny<CancellationToken>()))
+                .ThrowsAsync(dbFailure);
+            db.ChunkPinsMock.Setup(r => r.DeleteAsync(
+                    It.IsAny<ChunkPin>(),
+                    It.IsAny<FilterDefinition<ChunkPin>[]?>(),
+                    It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new MongoException("still down"));
+
+            // Action.
+            var exception = await Assert.ThrowsAsync<MongoException>(() => UploadPinnedAsync(NewChunk()));
+
+            // Assert.
+            Assert.Same(dbFailure, exception); //the failure of the upload, not the one of the delete
+            var pin = Assert.Single(db.ChunkPins); //left without a reference, and logged
+            Assert.Contains(logger.Events, e =>
+                e.Level == LogLevel.Warning &&
+                e.EventName == "UploadPinNotDeleted" &&
+                e.Message.Contains(pin.Id, StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public async Task UploadFailingWhileChunkingAnswersItsFailureAndWritesNoChunk()
+        {
+            // Setup.
+            //the db refuses the chunks: a write of them would answer its own failure
+            db.SwarmChunksMock.Setup(r => r.CreateAsync(It.IsAny<IEnumerable<Chunk>>(), It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new MongoException("db down"));
+            var chunkingFailure = new PostageBucketFullException(BatchId, 0);
+
+            // Action.
+            //the chunking stores a chunk, left in the saving buffer, and fails on the next one
+            var exception = await Assert.ThrowsAsync<PostageBucketFullException>(() => service.UploadAsync(
+                BatchId,
+                null,
+                false,
+                true,
+                async (chunkStore, postageStamper, cancellationToken) =>
+                {
+                    var chunk = NewChunk();
+                    postageStamper.Stamp(chunk.Hash);
+                    await chunkStore.AddAsync(chunk, cancellationToken);
+                    throw chunkingFailure;
+                }));
+
+            // Assert.
+            Assert.Same(chunkingFailure, exception);
+            //the buffered chunk is never written: nothing would record it on the batch, nor push it
+            db.SwarmChunksMock.Verify(
+                r => r.CreateAsync(It.IsAny<IEnumerable<Chunk>>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+            Assert.True(Assert.Single(batchLeases).IsReleased);
+        }
 
         [Fact]
         public async Task UploadFailsAtTheRefusedWriteWithoutQueueingNorPinning()
@@ -131,15 +192,14 @@ namespace Etherna.Beehive.Services.Domain
             db.SwarmChunksMock.Verify(
                 r => r.CreateAsync(It.IsAny<IEnumerable<Chunk>>(), It.IsAny<CancellationToken>()),
                 Times.Once);
-            //nothing recorded as succeeded: no stamps, no push, the pin still provisional
+            //nothing recorded as succeeded: no stamps, no push, and the pin of the upload deleted
             postageBatchServiceMock.Verify(
                 s => s.StoreStampedChunksAsync(It.IsAny<PostageBatchCache>(), It.IsAny<HashSet<SwarmHash>>(), It.IsAny<IPostageStamper>()),
                 Times.Never);
             chunkPushQueueMock.Verify(
                 r => r.CreateAsync(It.IsAny<IEnumerable<PushingChunkRef>>(), It.IsAny<CancellationToken>()),
                 Times.Never);
-            var pin = Assert.Single(db.ChunkPins);
-            Assert.False(pin.IsProcessed);
+            Assert.Empty(db.ChunkPins);
             db.DbContextMock.Verify(c => c.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
             //the batch lock taken by the upload is released with its failure
             Assert.True(Assert.Single(batchLeases).IsReleased);
@@ -258,15 +318,14 @@ namespace Etherna.Beehive.Services.Domain
 
             // Assert.
             Assert.Contains(BatchId.ToString(), exception.Message, StringComparison.Ordinal);
-            //nothing recorded on the batch: no stamps, no push, the pin still provisional
+            //nothing recorded on the batch: no stamps, no push, and the pin of the upload deleted
             postageBatchServiceMock.Verify(
                 s => s.StoreStampedChunksAsync(It.IsAny<PostageBatchCache>(), It.IsAny<HashSet<SwarmHash>>(), It.IsAny<IPostageStamper>()),
                 Times.Never);
             chunkPushQueueMock.Verify(
                 r => r.CreateAsync(It.IsAny<IEnumerable<PushingChunkRef>>(), It.IsAny<CancellationToken>()),
                 Times.Never);
-            var pin = Assert.Single(db.ChunkPins);
-            Assert.False(pin.IsProcessed);
+            Assert.Empty(db.ChunkPins);
             db.DbContextMock.Verify(c => c.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
             Assert.True(Assert.Single(batchLeases).IsReleased);
         }
@@ -410,15 +469,14 @@ namespace Etherna.Beehive.Services.Domain
             // Assert.
             Assert.Contains(BatchId.ToString(), exception.Message, StringComparison.Ordinal);
             Assert.False(chunkingEnded); //stopped where it was, not after the whole content
-            //nothing recorded on the batch: no stamps, no push, the pin still provisional
+            //nothing recorded on the batch: no stamps, no push, and the pin of the upload deleted
             postageBatchServiceMock.Verify(
                 s => s.StoreStampedChunksAsync(It.IsAny<PostageBatchCache>(), It.IsAny<HashSet<SwarmHash>>(), It.IsAny<IPostageStamper>()),
                 Times.Never);
             chunkPushQueueMock.Verify(
                 r => r.CreateAsync(It.IsAny<IEnumerable<PushingChunkRef>>(), It.IsAny<CancellationToken>()),
                 Times.Never);
-            var pin = Assert.Single(db.ChunkPins);
-            Assert.False(pin.IsProcessed);
+            Assert.Empty(db.ChunkPins);
             db.DbContextMock.Verify(c => c.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
             Assert.True(Assert.Single(batchLeases).IsReleased);
         }

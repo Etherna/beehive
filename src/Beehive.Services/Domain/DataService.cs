@@ -28,6 +28,7 @@ using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -58,6 +59,7 @@ namespace Etherna.Beehive.Services.Domain
         public const int PushRefsCreationBatchSize = 5000;
 
         // Methods.
+        [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A pin failing to be deleted must not hide the failure of the upload")]
         public async Task<SwarmReference> UploadAsync(
             PostageBatchId batchId,
             EthAddress? batchOwner,
@@ -116,88 +118,110 @@ namespace Etherna.Beehive.Services.Domain
                 await dbContext.ChunkPins.CreateAsync(pin);
             }
 
-            // Upload. The chunks it creates leave the db context once the chunking ends: every creation ends with a
-            // save of the db context, which compares each model created on it with its document.
+            // Upload, and give the pin its reference. Until the pin has one, a failure of the upload deletes it:
+            // nothing else would give it a reference, and it would keep the chunks the upload wrote already. A failed
+            // delete is logged beside the failure of the upload, which stands.
             ConcurrentBag<PushingChunkRef> chunkRefs = [];
             SwarmReference rootReference;
-            using (dbContext.StartTransientModelsScope())
-            await using (
-                var dbChunkStore = new BeehiveChunkStore(
-                    beeNodeLiveManager,
-                    dbContext,
-                    logger,
-                    serializerModifierAccessor,
-                    onSavingChunk: c =>
-                    {
-                        if (pin != null)
-                            c.AddPin(pin);
-                        chunkRefs.Add(new(c.Id, batchId, c.IsSoc));
-                    }))
+            ChunkPin? referencePin = null;
+            try
             {
-                //create and store chunks: the chunking stops at its next chunk once the lease is lost
-                try
+                // Upload. The chunks it creates leave the db context once the chunking ends: every creation ends with
+                // a save of the db context, which compares each model created on it with its document.
+                using (dbContext.StartTransientModelsScope())
+                await using (
+                    var dbChunkStore = new BeehiveChunkStore(
+                        beeNodeLiveManager,
+                        dbContext,
+                        logger,
+                        serializerModifierAccessor,
+                        onSavingChunk: c =>
+                        {
+                            if (pin != null)
+                                c.AddPin(pin);
+                            chunkRefs.Add(new(c.Id, batchId, c.IsSoc));
+                        }))
                 {
-                    rootReference = await chunkingFuncAsync(dbChunkStore, postageStamper, batchLockLease.LeaseLostToken);
-                }
-                catch (OperationCanceledException) when (batchLockLease.LeaseLostToken.IsCancellationRequested)
-                {
-                    throw new ResourceLockException($"Lock on batch Id '{batchId}' lost during the upload");
-                }
-
-                await dbChunkStore.FlushSaveAsync();
-            }
-
-            // A lease lost during the upload leaves the batch to whoever holds it now: nothing is recorded on it.
-            if (batchLockLease.LeaseLostToken.IsCancellationRequested)
-                throw new ResourceLockException($"Lock on batch Id '{batchId}' lost during the upload");
-
-            // Add new stamped chunks to postage batch cache.
-            await postageBatchService.StoreStampedChunksAsync(
-                postageBatchCache,
-                postageStampsCache.Select(s => s.ChunkHash).ToHashSet(),
-                postageStamper);
-
-            // Confirm chunk's push, in bounded batches, each signaled to the push service as soon as it is queued. A
-            // failure leaves the batches before it in the queue: their chunks, stored and stamped, are pushed.
-            foreach (var refs in chunkRefs.Chunk(PushRefsCreationBatchSize))
-            {
-                using (dbContext.StartTransientModelsScope()) //the refs of a batch leave the db context with it
-                    await dbContext.ChunkPushQueue.CreateAsync(refs);
-                pushChunksSignaler.Signal();
-            }
-
-            // Give the pin its reference, if required. A reference has one pin: when it has one already, that one is
-            // kept, as bee keeps its pin collection, and the pin of the upload is deleted, the chunks losing it in
-            // background by the delete policy of their pins. A pin kept not succeeded is pinned again in background,
-            // finding every chunk of its content on the db.
-            if (pin != null)
-            {
-                var referencePin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Reference == rootReference);
-                if (referencePin is null)
-                {
-                    pin.UploadSucceeded(rootReference, chunkRefs.Count);
+                    //create and store chunks: the chunking stops at its next chunk once the lease is lost
                     try
                     {
-                        await dbContext.SaveChangesAsync();
-                        referencePin = pin;
+                        rootReference = await chunkingFuncAsync(dbChunkStore, postageStamper, batchLockLease.LeaseLostToken);
                     }
-                    catch (Exception e) when (e.IsDuplicateKeyFailure())
+                    catch (OperationCanceledException) when (batchLockLease.LeaseLostToken.IsCancellationRequested)
                     {
-                        //a pin of the reference created meanwhile, unless an unpin deleted it since
-                        referencePin = await dbContext.ChunkPins.TryFindOneAsync(p =>
-                            p.Reference == rootReference && p.Id != pin.Id);
+                        throw new ResourceLockException($"Lock on batch Id '{batchId}' lost during the upload");
                     }
+
+                    //write the chunks left in the buffer: only a chunking that succeeded does. The chunks buffered by
+                    //a failed one are dropped with the store, nothing would record them on the batch nor push them
+                    await dbChunkStore.FlushSaveAsync();
                 }
 
-                if (referencePin?.Id != pin.Id)
+                // A lease lost during the upload leaves the batch to whoever holds it now: nothing is recorded on it.
+                if (batchLockLease.LeaseLostToken.IsCancellationRequested)
+                    throw new ResourceLockException($"Lock on batch Id '{batchId}' lost during the upload");
+
+                // Add new stamped chunks to postage batch cache.
+                await postageBatchService.StoreStampedChunksAsync(
+                    postageBatchCache,
+                    postageStampsCache.Select(s => s.ChunkHash).ToHashSet(),
+                    postageStamper);
+
+                // Confirm chunk's push, in bounded batches, each signaled to the push service as soon as it is queued.
+                // A failure leaves the batches before it in the queue: their chunks, stored and stamped, are pushed.
+                foreach (var refs in chunkRefs.Chunk(PushRefsCreationBatchSize))
                 {
-                    await dbContext.ChunkPins.DeleteAsync(pin); //with the change the db refused, if any
-                    if (referencePin is not null)
+                    using (dbContext.StartTransientModelsScope()) //the refs of a batch leave the db context with it
+                        await dbContext.ChunkPushQueue.CreateAsync(refs);
+                    pushChunksSignaler.Signal();
+                }
+
+                // Give the pin its reference, if required. A reference has one pin: when it has one already, that one
+                // is kept, as bee keeps its pin collection.
+                if (pin != null)
+                {
+                    referencePin = await dbContext.ChunkPins.TryFindOneAsync(p => p.Reference == rootReference);
+                    if (referencePin is null)
                     {
-                        var pinningEnqueued = referencePin.State != ChunkPinState.Succeeded &&
-                                              await pinService.TryEnqueuePinChunksAsync(referencePin.Id);
-                        logger.UploadKeptPinOfReference(rootReference, referencePin.Id, referencePin.State, pinningEnqueued);
+                        pin.UploadSucceeded(rootReference, chunkRefs.Count);
+                        try
+                        {
+                            await dbContext.SaveChangesAsync();
+                            referencePin = pin;
+                        }
+                        catch (Exception e) when (e.IsDuplicateKeyFailure())
+                        {
+                            //a pin of the reference created meanwhile, unless an unpin deleted it since
+                            referencePin = await dbContext.ChunkPins.TryFindOneAsync(p =>
+                                p.Reference == rootReference && p.Id != pin.Id);
+                        }
                     }
+                }
+            }
+            catch (Exception) when (pin is not null)
+            {
+                try
+                {
+                    await dbContext.ChunkPins.DeleteAsync(pin); //its chunks lose it in background
+                }
+                catch (Exception deleteFailure)
+                {
+                    logger.UploadPinNotDeleted(pin.Id, deleteFailure);
+                }
+                throw;
+            }
+
+            // The pin of the upload is deleted when the reference kept another one, the chunks losing it in background
+            // by the delete policy of their pins. A pin kept not succeeded is pinned again in background, finding every
+            // chunk of its content on the db.
+            if (pin != null && referencePin?.Id != pin.Id)
+            {
+                await dbContext.ChunkPins.DeleteAsync(pin); //with the change the db refused, if any
+                if (referencePin is not null)
+                {
+                    var pinningEnqueued = referencePin.State != ChunkPinState.Succeeded &&
+                                          await pinService.TryEnqueuePinChunksAsync(referencePin.Id);
+                    logger.UploadKeptPinOfReference(rootReference, referencePin.Id, referencePin.State, pinningEnqueued);
                 }
             }
 

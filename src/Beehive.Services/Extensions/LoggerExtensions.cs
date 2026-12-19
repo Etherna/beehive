@@ -22,7 +22,7 @@ namespace Etherna.Beehive.Services.Extensions
 {
     /*
      * Always group similar log delegates by type, always use incremental event ids.
-     * Last event id is: 103
+     * Last event id is: 104
      */
     public static class LoggerExtensions
     {
@@ -558,6 +558,12 @@ namespace Etherna.Beehive.Services.Extensions
                 new EventId(99, nameof(PostageBatchPushesRequeuedOnNodeIsolated)),
                 "{ChunksCount} pushed chunks of Postage Batch with Id {PostageBatchId} are back in queue: its owner node {NodeId} is isolated, and took them with no peer to push them to");
 
+        private static readonly Action<ILogger, string, Exception> _uploadPinNotDeleted =
+            LoggerMessage.Define<string>(
+                LogLevel.Warning,
+                new EventId(104, nameof(UploadPinNotDeleted)),
+                "Pin {PinId} of a failed upload could not be deleted: it stays without a reference");
+
         //*** ERROR LOGS ***
         private static readonly Action<ILogger, string, string, Exception> _beeNodeIsolated =
             LoggerMessage.Define<string, string>(
@@ -940,5 +946,8 @@ namespace Etherna.Beehive.Services.Extensions
 
         public static void UploadKeptPinOfReference(this ILogger logger, SwarmReference reference, string pinId, ChunkPinState pinState, bool pinningEnqueued) =>
             _uploadKeptPinOfReference(logger, reference, pinId, pinState, pinningEnqueued, null!);
+
+        public static void UploadPinNotDeleted(this ILogger logger, string pinId, Exception exception) =>
+            _uploadPinNotDeleted(logger, pinId, exception);
     }
 }
