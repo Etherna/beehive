@@ -50,7 +50,9 @@ namespace Etherna.Beehive.Services.Helpers
         /// Build a content with the sdk hasher pipeline into the given store, as an upload would: deterministic
         /// pseudo-random data, so that no two data chunks are the same
         /// </summary>
-        public static async Task<SwarmReference> UploadContentAsync(IChunkStore chunkStore)
+        public static async Task<SwarmReference> UploadContentAsync(
+            IChunkStore chunkStore,
+            RedundancyLevel redundancyLevel = RedundancyLevel.None)
         {
             var data = new byte[ContentLength];
             var state = 2463534242u; //xorshift32
@@ -65,7 +67,7 @@ namespace Etherna.Beehive.Services.Helpers
             using var hasherPipeline = HasherPipelineBuilder.BuildNewHasherPipeline(
                 chunkStore,
                 new FakePostageStamper(),
-                RedundancyLevel.None,
+                redundancyLevel,
                 false,
                 0,
                 null);

@@ -424,6 +424,25 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         [Fact]
+        public async Task PinsAContentWhoseRootIsAnsweredAfterItsReplicasWould()
+        {
+            // Setup.
+            //a content uploaded with redundancy: the node holds its root and the replicas of it, and takes to answer
+            //the root longer than the sdk waits before asking for the replicas
+            var reference = await TestContents.UploadContentAsync(node.Chunks, RedundancyLevel.Medium);
+            node.AnswerDelays[reference.Hash] = TimeSpan.FromMilliseconds(600);
+            var pin = NewPin(reference);
+
+            // Action.
+            var result = await service.PinChunksAsync(pin.Id, node.Instance, TestContext.Current.CancellationToken);
+
+            // Assert.
+            Assert.Equal(ChunkPinState.Succeeded, result.Pin.State);
+            Assert.Equal([pin], Assert.Single(db.SwarmChunks, c => c.Id == reference.Hash).Pins); //the root itself, with the pin
+            Assert.DoesNotContain(db.SwarmChunks, c => c.IsSoc); //no replica was read, nor saved
+        }
+
+        [Fact]
         public async Task PinsAChunkStillInTheDeprecatedChunksOnItsDocument()
         {
             // Setup.

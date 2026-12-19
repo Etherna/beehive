@@ -60,6 +60,8 @@ namespace Etherna.Beehive.Services.Helpers
                 {
                     cancellationToken.ThrowIfCancellationRequested(); //as the sdk client, whose request is cancelled
                     requestedHashes.Enqueue(hash);
+                    if (AnswerDelays.TryGetValue(hash, out var answerDelay))
+                        await Task.Delay(answerDelay, cancellationToken);
                     return await Chunks.TryGetAsync(hash, cancellationToken) ??
                         throw new SwarmSdkApiException(
                             string.Format(CultureInfo.InvariantCulture,
@@ -80,6 +82,11 @@ namespace Etherna.Beehive.Services.Helpers
         private readonly ConcurrentQueue<SwarmHash> requestedHashes = new();
 
         // Properties.
+        /// <summary>
+        /// How long the node takes to answer a chunk: at once, for the ones not here
+        /// </summary>
+        public Dictionary<SwarmHash, TimeSpan> AnswerDelays { get; } = [];
+
         /// <summary>
         /// The chunks the node holds
         /// </summary>
