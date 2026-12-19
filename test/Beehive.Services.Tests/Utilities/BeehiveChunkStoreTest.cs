@@ -23,7 +23,6 @@ using Moq;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -94,26 +93,6 @@ namespace Etherna.Beehive.Services.Utilities
             Assert.Same(dbFailure, addException);
             Assert.Same(dbFailure, flushException);
             db.SwarmChunksMock.Verify( //written at once or flushed, one refused write
-                r => r.CreateAsync(It.IsAny<IEnumerable<Chunk>>(), It.IsAny<CancellationToken>()),
-                Times.Once);
-        }
-
-        [Fact]
-        public async Task AfterARefusedDisposeFlushTheFinalizerDoesNotWriteAgain()
-        {
-            // Setup.
-            RefuseEveryWrite();
-            //a store whose first refused write is the flush of its dispose: the dispose throws before marking the store disposed
-            await Assert.ThrowsAsync<MongoException>(() => AddAndDisposeAsync(savingBufferLength: 2));
-
-            // Action.
-            //the finalizer of the store left undisposed runs now
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-
-            // Assert.
-            //one refused write, the dispose's: the finalizer left the buffer alone, instead of a second failure on the finalizer thread
-            db.SwarmChunksMock.Verify(
                 r => r.CreateAsync(It.IsAny<IEnumerable<Chunk>>(), It.IsAny<CancellationToken>()),
                 Times.Once);
         }
@@ -317,14 +296,6 @@ namespace Etherna.Beehive.Services.Utilities
         }
 
         // Helpers.
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private async Task AddAndDisposeAsync(int savingBufferLength)
-        {
-            var store = NewStore(savingBufferLength);
-            await store.AddAsync(NewChunk()); //buffered, not written yet
-            await store.DisposeAsync(); //writes the buffer, refused
-        }
-
         /// <summary>
         /// A content addressed chunk, as an upload would build it
         /// </summary>

@@ -43,9 +43,12 @@ namespace Etherna.Beehive.Services.Utilities
     /// The db holds one document per chunk, keyed by its hash: a chunk held already is not created again, it takes
     /// the pins of the saved one. Chunks are inserted optimistically, the db read only after a refused insert. The deprecated stores (the chunks of 0.4.0 and the GridFS bucket before them) are
     /// read after it, never written but for the pins of the chunks they hold.
+    /// The saving buffer is written by its flushes only: when it is full, right after a read from the nodes, and when
+    /// the owner asks. The dispose writes nothing, and drops the chunks not flushed: an owner failing before its flush
+    /// leaves none of them on the db.
     /// A chunk the db refuses fails the operation writing it: the write exception propagates, the chunks stay in
     /// the saving buffer, readable, and the store doesn't write again: every further add or flush throws the same
-    /// failure at once, without a db round trip, and its dispose leaves the buffer alone.
+    /// failure at once, without a db round trip.
     /// With <paramref name="readFromNodes"/> false the store reads beehive's own chunks only: a chunk the db doesn't
     /// hold is not found, and no node is asked
     /// </summary>
@@ -68,50 +71,14 @@ namespace Etherna.Beehive.Services.Utilities
         private readonly ConcurrentDictionary<SwarmHash, Chunk> chunkSavingBuffer = new();
         private readonly SemaphoreSlim flushSemaphore = new(1, 1);
         
-        private bool disposed;
         private ExceptionDispatchInfo? writeFailure;
         
-        // Destructor and dispose.
-        ~BeehiveChunkStore() => Dispose(false);
-        public void Dispose()
+        // Dispose.
+        public void Dispose() => flushSemaphore.Dispose();
+        public ValueTask DisposeAsync()
         {
-            Dispose(true);
-            GC.SuppressFinalize(this);
-        }
-        private void Dispose(bool disposing)
-        {
-            if (disposed) return;
-        
-            // Force a flush, unless a write already failed: the owner's exception stands.
-            if (writeFailure is null)
-            {
-                var flushTask = FlushSaveAsync();
-                flushTask.Wait();
-            }
-
-            // Dispose managed resources.
-            if (disposing)
-                flushSemaphore.Dispose();
-        
-            disposed = true;
-        }
-        public async ValueTask DisposeAsync()
-        {
-            await DisposeAsyncCore();
-            GC.SuppressFinalize(this);
-        }
-        private async ValueTask DisposeAsyncCore()
-        {
-            if (disposed) return;
-
-            // Force a flush, unless a write already failed: the owner's exception stands.
-            if (writeFailure is null)
-                await FlushSaveAsync();
-            
-            // Dispose managed resources.
-            flushSemaphore.Dispose();
-        
-            disposed = true;
+            Dispose();
+            return ValueTask.CompletedTask;
         }
         
         // Methods.
@@ -174,7 +141,7 @@ namespace Etherna.Beehive.Services.Utilities
                     return;
                 
                 // Write on db before to remove from buffer. This permits to have chunks available always.
-                // A failed write keeps them in the buffer and marks the store: no further write, not even on dispose.
+                // A failed write keeps them in the buffer and marks the store: no further write.
                 try
                 {
                     await dbContext.SwarmChunks.CreateAsync(chunks, CancellationToken.None);
