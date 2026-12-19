@@ -144,7 +144,7 @@
 }
 
 <h1>Pins</h1>
-<p class="text-muted">
+<p class="text-body-secondary">
     The pins beehive keeps, newest first, the check that beehive holds their contents, and the import of the contents
     pinned on the bee nodes.
 </p>
@@ -157,7 +157,7 @@
 <div class="card mb-4">
     <div class="card-header">Check of the pins</div>
     <div class="card-body">
-        <p class="text-muted small">
+        <p class="text-body-secondary small">
             A run checks that beehive holds every chunk of the pinned contents, on the chunks it keeps and never on
             the nodes, and brings each pin to what it finds. One check of many pins runs at a time.
         </p>
@@ -175,10 +175,10 @@
                         <label class="form-check-label" for="check-state-@state">@state</label>
                     </div>
                 }
-                <div class="col-auto text-muted">none for every pin</div>
+                <div class="col-auto text-body-secondary">none for every pin</div>
             </div>
             <details class="mt-2">
-                <summary class="small text-muted">Only some contents</summary>
+                <summary class="small text-body-secondary">Only some contents</summary>
                 <textarea class="form-control form-control-sm font-monospace mt-1" name="references" rows="3"
                           placeholder="swarm references, one per line: empty for the pins chosen by their state"></textarea>
             </details>
@@ -186,7 +186,7 @@
 
         @if (Model.Checks.Count == 0)
         {
-            <p class="text-muted mb-0">No check was ever started.</p>
+            <p class="text-body-secondary mb-0">No check was ever started.</p>
         }
         else
         {
@@ -223,10 +223,10 @@
                                             <div class="progress-bar" data-live-bar
                                                  style="width: @(check.TotalPins > 0 ? 100 * check.CheckedPins / check.TotalPins : 0)%"></div>
                                         </div>
-                                        <div class="text-muted">
+                                        <div class="text-body-secondary">
                                             on <span class="font-monospace text-break" data-live="runningReference">@(check.RunningReference?.ToString() ?? "-")</span>
                                         </div>
-                                        <div class="text-muted" data-live-times></div>
+                                        <div class="text-body-secondary" data-live-times></div>
                                     </div>
                                 }
                                 @if (check.FailureReason is not null)
@@ -243,7 +243,7 @@
                                     {
                                         @if (check.StopRequestedDateTime.HasValue)
                                         {
-                                            <span class="text-muted">stop asked @check.StopRequestedDateTime.Value.ToString("u")</span>
+                                            <span class="text-body-secondary">stop asked @check.StopRequestedDateTime.Value.ToString("u")</span>
                                         }
                                         else
                                         {
@@ -262,7 +262,7 @@
             </table>
             @if (Model.Checks.Count == PinsModel.MaxListedChecks)
             {
-                <p class="text-muted small">The newest @PinsModel.MaxListedChecks runs are shown; the api lists them all.</p>
+                <p class="text-body-secondary small">The newest @PinsModel.MaxListedChecks runs are shown; the api lists them all.</p>
             }
 
             <div class="d-flex flex-wrap gap-2">
@@ -283,14 +283,14 @@
 <div class="card mb-4">
     <div class="card-header">Imports from the bee nodes</div>
     <div class="card-body">
-        <p class="text-muted small">
+        <p class="text-body-secondary small">
             An import pins in beehive the contents pinned on a bee node, reading their chunks from the node itself, and
             skips the ones beehive holds in full already. With unpin, the node unpins a content once beehive holds it in
             full, never before. One import at a time per node.
         </p>
         @if (Model.Nodes.Count == 0)
         {
-            <p class="text-muted">No bee node is registered.</p>
+            <p class="text-body-secondary">No bee node is registered.</p>
         }
         else
         {
@@ -315,7 +315,7 @@
                     </div>
                 </div>
                 <details class="mt-2">
-                    <summary class="small text-muted">Only some contents</summary>
+                    <summary class="small text-body-secondary">Only some contents</summary>
                     <textarea class="form-control form-control-sm font-monospace mt-1" name="references" rows="3"
                               placeholder="swarm references, one per line: empty for every pin of the node"></textarea>
                 </details>
@@ -335,7 +335,7 @@
                         <tr class="@(node.Id == Model.NodeId ? "table-active" : null)">
                             <td>
                                 <span class="font-monospace">@node.Id</span>
-                                <span class="text-muted text-break">@node.Client.NodeUrl</span>
+                                <span class="text-body-secondary text-break">@node.Client.NodeUrl</span>
                             </td>
                             <td>
                                 @if (node.Status.IsAlive)
@@ -345,7 +345,7 @@
                                 else
                                 {
                                     <span class="badge bg-danger">not alive</span>
-                                    <span class="text-muted">@node.Status.NotAliveReason</span>
+                                    <span class="text-body-secondary">@node.Status.NotAliveReason</span>
                                 }
                             </td>
                             <td>
@@ -359,7 +359,7 @@
 
         @if (Model.Imports.Count == 0)
         {
-            <p class="text-muted mb-0">No import was ever started.</p>
+            <p class="text-body-secondary mb-0">No import was ever started.</p>
         }
         else
         {
@@ -385,7 +385,7 @@
                                 @PinsModel.DescribeImportedPins(import)
                                 @if (import.UnpinImported)
                                 {
-                                    <div class="text-muted">unpinning them on the node</div>
+                                    <div class="text-body-secondary">unpinning them on the node</div>
                                 }
                             </td>
                             <td>
@@ -409,7 +409,7 @@
                                             <div class="progress-bar" data-live-bar
                                                  style="width: @(import.TotalPins > 0 ? 100 * done / import.TotalPins : 0)%"></div>
                                         </div>
-                                        <div class="text-muted" data-live-times></div>
+                                        <div class="text-body-secondary" data-live-times></div>
                                     </div>
                                 }
                                 @if (import.FailureReason is not null)
@@ -428,7 +428,7 @@
             </table>
             @if (Model.Imports.Count == PinsModel.MaxListedImports)
             {
-                <p class="text-muted small">The newest @PinsModel.MaxListedImports imports are shown; the api lists them all.</p>
+                <p class="text-body-secondary small">The newest @PinsModel.MaxListedImports imports are shown; the api lists them all.</p>
             }
 
             // The imports are deleted by node: the one listed first chosen.
@@ -467,7 +467,7 @@
     var check = Model.Check;
     <div data-run="@check.Id">
         <h5>Records of the run on @PinsModel.DescribeCheckedPins(check)</h5>
-        <p class="text-muted">
+        <p class="text-body-secondary">
             One record per content the run checked, newest first, with its pins as they are now.
             <a asp-page="/Admin/Pins" asp-fragment="list">Back to the pins</a>.
         </p>
@@ -492,7 +492,7 @@
 
         @if (Model.CheckRecords.Count == 0 && check.IsCompleted)
         {
-            <p class="text-muted">No records@(Model.PageIndex > 0 ? " on this page" : "").</p>
+            <p class="text-body-secondary">No records@(Model.PageIndex > 0 ? " on this page" : "").</p>
         }
         else
         {
@@ -533,7 +533,7 @@
                                 {
                                     <form method="post" asp-page-handler="Pin" class="d-flex gap-1 align-items-center">
                                         @{ ListState(); }
-                                        <span class="text-muted">not pinned</span>
+                                        <span class="text-body-secondary">not pinned</span>
                                         <input type="hidden" name="newReference" value="@record.Reference" />
                                         <button class="btn btn-outline-primary btn-sm" type="submit">Pin</button>
                                     </form>
@@ -560,7 +560,7 @@ else if (Model.Import is not null)
     var import = Model.Import;
     <div data-run="@import.Id">
         <h5>Records of the import of @PinsModel.DescribeImportedPins(import) from node @import.NodeId</h5>
-        <p class="text-muted">
+        <p class="text-body-secondary">
             One record per content the import took, newest first, with its pins as they are now.
             <a asp-page="/Admin/Pins" asp-fragment="list">Back to the pins</a>.
         </p>
@@ -585,7 +585,7 @@ else if (Model.Import is not null)
 
         @if (Model.ImportRecords.Count == 0 && import.IsCompleted)
         {
-            <p class="text-muted">No records@(Model.PageIndex > 0 ? " on this page" : "").</p>
+            <p class="text-body-secondary">No records@(Model.PageIndex > 0 ? " on this page" : "").</p>
         }
         else
         {
@@ -624,7 +624,7 @@ else if (Model.Import is not null)
                             <td>
                                 @if (!import.UnpinImported)
                                 {
-                                    <span class="text-muted">not asked</span>
+                                    <span class="text-body-secondary">not asked</span>
                                 }
                                 else if (record.UnpinnedByImport)
                                 {
@@ -644,7 +644,7 @@ else if (Model.Import is not null)
                                 @if (pins.Count == 0)
                                 {
                                     <div class="d-flex flex-wrap gap-1 align-items-center">
-                                        <span class="text-muted">not pinned</span>
+                                        <span class="text-body-secondary">not pinned</span>
                                         @{ await ImportContent(record.Reference); }
                                     </div>
                                 }
@@ -670,7 +670,7 @@ else if (Model.NodeSnapshot is not null)
     var snapshot = Model.NodeSnapshot;
     <div>
         <h5>Pins on node @Model.NodeId</h5>
-        <p class="text-muted">
+        <p class="text-body-secondary">
             The contents the node pins, in the order it answers, with their pins in beehive as they are now: beehive
             doesn't hold @snapshot.NotImported.Count of the @snapshot.PinnedOnNode.Count in full.
             <a asp-page="/Admin/Pins" asp-fragment="list">Back to the pins</a>.
@@ -697,13 +697,13 @@ else if (Model.NodeSnapshot is not null)
                 @{ ListState(); }
                 <input type="hidden" name="fromNodeId" value="@Model.NodeId" />
                 <button class="btn btn-outline-primary btn-sm" type="submit">Import every pin of the node</button>
-                <span class="text-muted small">the ones beehive holds in full are skipped</span>
+                <span class="text-body-secondary small">the ones beehive holds in full are skipped</span>
             </form>
         }
 
         @if (Model.NodeContents.Count == 0)
         {
-            <p class="text-muted">No contents@(Model.PageIndex > 0 ? " on this page" : "").</p>
+            <p class="text-body-secondary">No contents@(Model.PageIndex > 0 ? " on this page" : "").</p>
         }
         else
         {
@@ -727,7 +727,7 @@ else if (Model.NodeSnapshot is not null)
                                 @if (pins.Count == 0)
                                 {
                                     <div class="d-flex flex-wrap gap-1 align-items-center">
-                                        <span class="text-muted">not pinned</span>
+                                        <span class="text-body-secondary">not pinned</span>
                                         @{ await ImportContent(reference); }
                                     </div>
                                 }
@@ -787,7 +787,7 @@ else if (string.IsNullOrWhiteSpace(Model.CheckId) && string.IsNullOrWhiteSpace(M
 
     @if (Model.Pins.Count == 0)
     {
-        <p class="text-muted">No pins@(Model.PageIndex > 0 ? " on this page" : "").</p>
+        <p class="text-body-secondary">No pins@(Model.PageIndex > 0 ? " on this page" : "").</p>
     }
     else
     {
@@ -830,7 +830,7 @@ else if (string.IsNullOrWhiteSpace(Model.CheckId) && string.IsNullOrWhiteSpace(M
                         }
                         else
                         {
-                            <td class="text-muted">none, pin <span class="font-monospace">@pin.Id</span></td>
+                            <td class="text-body-secondary">none, pin <span class="font-monospace">@pin.Id</span></td>
                             <td>
                                 <span class="badge @(pin.IsExpired ? "bg-warning text-dark" : "bg-secondary")">
                                     @(pin.IsExpired ? "upload never ended" : "upload in progress")
@@ -869,7 +869,7 @@ else if (string.IsNullOrWhiteSpace(Model.CheckId) && string.IsNullOrWhiteSpace(M
                asp-route-NotImportedOnly="@Model.NotImportedOnly" asp-route-Outcome="@Model.Outcome"
                asp-route-PageIndex="@(Model.PageIndex - 1)" asp-route-Reference="@Model.Reference" asp-fragment="list">Newer</a>
         }
-        <span class="text-muted">page @(Model.PageIndex + 1)</span>
+        <span class="text-body-secondary">page @(Model.PageIndex + 1)</span>
         @if (Model.HasNextPage)
         {
             <a class="btn btn-outline-secondary btn-sm" asp-page="/Admin/Pins"
