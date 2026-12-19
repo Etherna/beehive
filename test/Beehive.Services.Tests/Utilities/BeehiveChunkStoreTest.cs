@@ -12,10 +12,13 @@
 // You should have received a copy of the GNU Affero General Public License along with Beehive.
 // If not, see <https://www.gnu.org/licenses/>.
 
+using Etherna.Beehive.Domain.Exceptions;
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Services.Helpers;
+using Etherna.Beehive.Services.Utilities.Models;
 using Etherna.MongoDB.Driver;
 using Etherna.Scrinium.Core.Serialization.Modifiers;
+using Etherna.SwarmSdk;
 using Etherna.SwarmSdk.Exceptions;
 using Etherna.SwarmSdk.Models;
 using Microsoft.Extensions.Logging;
@@ -238,6 +241,35 @@ namespace Etherna.Beehive.Services.Utilities
             Assert.Null(Assert.Single(result, r => r.Key == chunk.Hash).Value); //answered as not found
             Assert.Contains(chunk.Hash, nodeA.RequestedHashes);
             Assert.Empty(nodeB.RequestedHashes);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RefusesToReadFromTheNodesWhenNoneCanBeAsked(bool isNodeAlive)
+        {
+            // Setup.
+            //no node is alive, or the one alive didn't tell its overlay address yet; beehive holds one chunk of two
+            var node = new BeeNodeLiveInstance("nodeC", new Mock<ISwarmClient>().Object, true, logger);
+            node.Status.SucceededHeartbeatAttempt(DateTime.UtcNow);
+            beeNodeLiveManagerMock.Setup(m => m.HealthyNodes).Returns(() => isNodeAlive ? [node] : []);
+            var chunk = NewChunk();
+            var heldChunk = NewChunk(1);
+            db.AddChunk(new Chunk(heldChunk.Hash, heldChunk.GetFullPayloadToByteArray(), false));
+            await using var store = NewStore();
+
+            // Action.
+            var heldChunks = await store.GetAsync([heldChunk.Hash], cancellationToken: TestContext.Current.CancellationToken);
+            var exception = await Assert.ThrowsAsync<BeeNodeUnavailableException>(() => store.GetAsync(
+                [chunk.Hash, heldChunk.Hash],
+                cancellationToken: TestContext.Current.CancellationToken));
+            await Assert.ThrowsAsync<BeeNodeUnavailableException>(() => store.GetNodeOverlaysAsync(
+                TestContext.Current.CancellationToken));
+
+            // Assert.
+            //a condition of the cluster, never an answer about the chunks; the ones beehive holds need no node
+            Assert.Contains("not alive", exception.Message, StringComparison.Ordinal);
+            Assert.Equal(heldChunk.Hash, Assert.Single(heldChunks).Value?.Hash);
         }
 
         [Fact]

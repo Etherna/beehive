@@ -42,6 +42,15 @@ namespace Etherna.Beehive.Areas.Api
 
             return exception switch
             {
+                // The answer of the cause.
+                /* Chunks of a content a read couldn't fetch because their reads failed, instead of nobody having them:
+                 * the sdk reports the failures as the cause of the not found. Nothing says the chunks don't exist, so
+                 * the answer is the one of the failure, the first when they are more. */
+                SwarmChunkChildrenNotFoundException { InnerException: SwarmChunksNotFoundException { InnerException: not null } chunksNotFound } =>
+                    GetResult(apiVersion, chunksNotFound),
+                SwarmChunksNotFoundException { InnerException: { } readFailure } =>
+                    GetResult(apiVersion, readFailure is AggregateException readFailures ? readFailures.InnerExceptions[0] : readFailure),
+
                 // Error code 400.
                 ArgumentException or
                 FormatException or
