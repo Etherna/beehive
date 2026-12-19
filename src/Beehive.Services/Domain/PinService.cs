@@ -134,7 +134,10 @@ namespace Etherna.Beehive.Services.Domain
                 var chunkTraverser = new ChunkTraverser(chunkStore);
 
                 /* The traversal reads back one chunk document per pinned chunk: keep them out of
-                 * the identity map of this scope, or it grows with the pinned tree. */
+                 * the identity map of this scope, or it grows with the pinned tree.
+                 * No redundancy level, or the sdk asks for the replicas of a root not answered within 300 ms, and
+                 * drops its read when one of them comes first: the document of the root is what the pin needs, and
+                 * a replica doesn't give it. */
                 using (serializerModifierAccessor.EnableCacheSerializerModifier(true))
                 {
                     await chunkTraverser.TraverseAsync(
@@ -151,6 +154,7 @@ namespace Etherna.Beehive.Services.Domain
                             missingChunksHash.Add(notFoundReference.Reference.Hash);
                             return Task.CompletedTask;
                         },
+                        redundancyLevel: RedundancyLevel.None,
                         cancellationToken: workToken);
                 }
 
