@@ -82,7 +82,7 @@ namespace Etherna.Beehive.Areas.Api
             // Assert.
             //the message as a json string, the body of the etherna services
             Assert.Equal(StatusCodes.Status404NotFound, context.Response.StatusCode);
-            Assert.Equal("Not found", JsonDocument.Parse(ReadBody(context)).RootElement.GetString());
+            Assert.Equal("Not found", JsonElement.Parse(ReadBody(context)).GetString());
         }
 
         [Fact]
@@ -109,7 +109,7 @@ namespace Etherna.Beehive.Areas.Api
                 // Assert.
                 Assert.Equal(StatusCodes.Status404NotFound, context.Response.StatusCode);
                 Assert.DoesNotContain(HeaderNames.AcceptRanges, context.Response.Headers.Keys); //the replaced response left nothing
-                var body = JsonDocument.Parse(ReadBody(context)).RootElement;
+                var body = JsonElement.Parse(ReadBody(context));
                 Assert.Equal(404, body.GetProperty("code").GetInt32());
                 Assert.Equal(exception.Message, body.GetProperty("message").GetString());
                 var logEvent = Assert.Single(sink.Events);

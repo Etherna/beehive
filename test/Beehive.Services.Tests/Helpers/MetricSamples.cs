@@ -46,8 +46,8 @@ namespace Etherna.Beehive.Services.Helpers
                 .Split('\n')
                 .Where(line => line.StartsWith("beehive_", StringComparison.Ordinal))
                 .ToDictionary(
-                    line => line[..line.LastIndexOf(' ')],
-                    line => double.Parse(line[(line.LastIndexOf(' ') + 1)..], CultureInfo.InvariantCulture));
+                    line => line[..line.LastIndexOf(' ', StringComparison.Ordinal)],
+                    line => double.Parse(line[(line.LastIndexOf(' ', StringComparison.Ordinal) + 1)..], CultureInfo.InvariantCulture));
         }
     }
 }

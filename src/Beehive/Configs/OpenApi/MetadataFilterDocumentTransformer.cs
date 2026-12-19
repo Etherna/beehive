@@ -42,12 +42,9 @@ namespace Etherna.Beehive.Configs.OpenApi
             foreach (var pathItem in document.Paths)
             {
                 var operationsToRemove = new List<HttpMethod>();
-                foreach (var operation in pathItem.Value.Operations ?? [])
+                operations: foreach (var operation in pathItem.Value.Operations ?? [])
                 {
-                    var shouldKeep = false;
-
                     foreach (var descriptionGroup in context.DescriptionGroups)
-                    {
                         foreach (var apiDescription in descriptionGroup.Items)
                         {
                             var pathMatches = NormalizedPathsMatch(apiDescription.RelativePath, pathItem.Key);
@@ -57,17 +54,10 @@ namespace Etherna.Beehive.Configs.OpenApi
                                 apiDescription.ActionDescriptor.EndpointMetadata
                                     .OfType<TMetadata>()
                                     .Any())
-                            {
-                                shouldKeep = true;
-                                break;
-                            }
+                                continue operations;
                         }
 
-                        if (shouldKeep) break;
-                    }
-
-                    if (!shouldKeep)
-                        operationsToRemove.Add(operation.Key);
+                    operationsToRemove.Add(operation.Key);
                 }
 
                 foreach (var operationType in operationsToRemove)

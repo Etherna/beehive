@@ -41,7 +41,7 @@ namespace Etherna.Beehive.Configs.OpenApi
                 {
                     Content = consumesUnrestrictedAttribute.ContentTypes.ToDictionary(
                         contentType => contentType,
-                        _ => new OpenApiMediaType
+                        IOpenApiMediaType (_) => new OpenApiMediaType
                         {
                             // Emit binary request bodies inline ({ type: string, format: binary }) rather than as a
                             // $ref to the named "Stream" component: a $ref-to-binary is mishandled by code generators

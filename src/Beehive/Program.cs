@@ -176,6 +176,7 @@ namespace Etherna.Beehive
                 options.AddDocumentTransformer<MetadataFilterDocumentTransformer<BeehiveApiMarker>>();
 
                 options.AddOperationTransformer<DeprecatedOperationTransformer>();
+                options.AddOperationTransformer<EnumParametersOperationTransformer>();
                 options.AddOperationTransformer<RemoveDefaultResponse200OperationTransformer>();
                 options.AddOperationTransformer<BeehiveOperationTransformer>();
                 
@@ -189,6 +190,7 @@ namespace Etherna.Beehive
 
                 options.AddOperationTransformer<AcceptsUnrestrictedOperationTransformer>();
                 options.AddOperationTransformer<DeprecatedOperationTransformer>();
+                options.AddOperationTransformer<EnumParametersOperationTransformer>();
                 options.AddOperationTransformer<RemoveDefaultResponse200OperationTransformer>();
                 options.AddOperationTransformer<SwarmOperationTransformer>();
 
@@ -202,6 +204,7 @@ namespace Etherna.Beehive
 
                 options.AddOperationTransformer<AcceptsUnrestrictedOperationTransformer>();
                 options.AddOperationTransformer<DeprecatedOperationTransformer>();
+                options.AddOperationTransformer<EnumParametersOperationTransformer>();
                 options.AddOperationTransformer<RemoveDefaultResponse200OperationTransformer>();
                 options.AddOperationTransformer<SwarmOperationTransformer>();
 
@@ -398,6 +401,7 @@ namespace Etherna.Beehive
                     .DisableAgent()
                     .HideClientButton()
                     .HideDeveloperTools()
+                    .HideOpenInAiLinks()
                     .AddDocument("swarm", "Swarm API")
                     .AddDocument("swarmv1", "Swarm V1 API")
                     .AddDocument("beehive04", "Beehive v0.4 API");

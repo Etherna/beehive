@@ -7,7 +7,7 @@ Compose project:
 |---------|-------|---------|
 | `beehive` | `etherna/beehive:v0.4` | Beehive, on port 1633 |
 | `mongo` | `mongo:8.0` | MongoDB as a single-member replica set, holding the application and the Hangfire databases |
-| `elasticsearch` | `elasticsearch:9.5.7` | A single-node Elasticsearch without security, receiving the logs |
+| `elasticsearch` | `elasticsearch:9.6.0` | A single-node Elasticsearch without security, receiving the logs |
 
 ## Run it
 

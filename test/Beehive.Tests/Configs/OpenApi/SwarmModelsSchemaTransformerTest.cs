@@ -90,7 +90,7 @@ namespace Etherna.Beehive.Configs.OpenApi
                 .GetRequiredKeyedService<IOpenApiDocumentProvider>(DocumentName)
                 .GetOpenApiDocumentAsync();
             var json = await document.SerializeAsJsonAsync(OpenApiSpecVersion.OpenApi3_1);
-            return JsonDocument.Parse(json).RootElement.GetProperty("components").GetProperty("schemas").Clone();
+            return JsonElement.Parse(json).GetProperty("components").GetProperty("schemas");
         }
     }
 }

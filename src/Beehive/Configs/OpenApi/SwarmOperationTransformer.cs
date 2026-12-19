@@ -39,7 +39,7 @@ namespace Etherna.Beehive.Configs.OpenApi
                      .Select(r => r.Value)
                      .OfType<OpenApiResponse>())
             {
-                response.Content ??= new Dictionary<string, OpenApiMediaType>();
+                response.Content ??= new Dictionary<string, IOpenApiMediaType>();
                 if (!response.Content.ContainsKey("application/json"))
                     response.Content.Add("application/json", new OpenApiMediaType
                     {

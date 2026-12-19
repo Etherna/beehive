@@ -15,6 +15,7 @@
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -60,7 +61,7 @@ namespace Etherna.Beehive.Configs.OpenApi
                     if (content == null)
                         continue;
 
-                    foreach (var mediaType in content.Values)
+                    foreach (var mediaType in content.Values.OfType<OpenApiMediaType>())
                     {
                         if (mediaType.Schema is OpenApiSchemaReference schemaRef &&
                             schemaRef.Type == JsonSchemaType.String &&
