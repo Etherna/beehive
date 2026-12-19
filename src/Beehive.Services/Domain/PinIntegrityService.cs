@@ -44,6 +44,7 @@ namespace Etherna.Beehive.Services.Domain
         : IPinIntegrityService
     {
         // Consts.
+        private const int HeldChunksReadBatchSize = 5000; //hashes looked for by one query: a message to MongoDB is 48 MB at most
         private const string PinsCheckLockId = "all";
 
         // Methods.
@@ -100,33 +101,46 @@ namespace Etherna.Beehive.Services.Domain
                 }
             }
 
-            // Every valid chunk found must carry each pin of the reference on its document, in the chunks keyed by
-            // hash: the ones held without a pin take it now, unless the check is a dry run. A chunk found in a
-            // deprecated store has no document there, and is missing.
+            // Every valid chunk found must have its document in the chunks keyed by hash: one the traversal recovered
+            // from the redundancy of the content, or found in a deprecated store, has none there, and is missing.
             long referencedChunks = 0;
-            var pins = dryRun ?
-                [] :
-                await dbContext.ChunkPins.QueryElementsAsync(elements =>
+            if (dryRun)
+            {
+                // Look for the documents by hash, writing nothing: a chunk held without a pin is left without it.
+                foreach (var hashes in foundChunksHash.Chunk(HeldChunksReadBatchSize))
+                {
+                    var heldChunksHash = await dbContext.SwarmChunks.QueryElementsAsync(elements =>
+                        elements.Where(c => hashes.Contains(c.Id))
+                            .Select(c => c.Id)
+                            .ToListAsync(cancellationToken));
+                    missingChunksHash.UnionWith(hashes.Except(heldChunksHash));
+                }
+            }
+            else
+            {
+                // Every document must carry each pin of the reference: the ones without a pin take it now.
+                var pins = await dbContext.ChunkPins.QueryElementsAsync(elements =>
                     elements.Where(p => p.Reference == reference)
                         .ToListAsync(cancellationToken));
-            foreach (var pin in pins)
-            {
-                var referencingChunksHash = await dbContext.SwarmChunks.QueryElementsAsync(elements =>
-                    elements.Where(c => c.Pins.Any(p => p.Id == pin.Id))
-                        .Select(c => c.Id)
-                        .ToListAsync(cancellationToken));
-                foreach (var hash in foundChunksHash.Except(referencingChunksHash))
+                foreach (var pin in pins)
                 {
-                    var chunkDocument = await dbContext.SwarmChunks.TryFindOneAndAddToSetAsync(
-                        new ExpressionFilterDefinition<Chunk>(c => c.Id == hash),
-                        c => c.Pins,
-                        pin,
-                        new FindOneAndUpdateOptions<Chunk>(),
-                        cancellationToken);
-                    if (chunkDocument is null)
-                        missingChunksHash.Add(hash);
-                    else
-                        referencedChunks++;
+                    var referencingChunksHash = await dbContext.SwarmChunks.QueryElementsAsync(elements =>
+                        elements.Where(c => c.Pins.Any(p => p.Id == pin.Id))
+                            .Select(c => c.Id)
+                            .ToListAsync(cancellationToken));
+                    foreach (var hash in foundChunksHash.Except(referencingChunksHash))
+                    {
+                        var chunkDocument = await dbContext.SwarmChunks.TryFindOneAndAddToSetAsync(
+                            new ExpressionFilterDefinition<Chunk>(c => c.Id == hash),
+                            c => c.Pins,
+                            pin,
+                            new FindOneAndUpdateOptions<Chunk>(),
+                            cancellationToken);
+                        if (chunkDocument is null)
+                            missingChunksHash.Add(hash);
+                        else
+                            referencedChunks++;
+                    }
                 }
             }
             if (referencedChunks > 0)

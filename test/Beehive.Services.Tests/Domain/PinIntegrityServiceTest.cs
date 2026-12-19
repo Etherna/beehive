@@ -20,6 +20,7 @@ using Etherna.Beehive.Services.Utilities.Models;
 using Etherna.Scrinium.Core;
 using Etherna.Scrinium.Core.Serialization.Modifiers;
 using Etherna.Scrinium.Core.Utility;
+using Etherna.SwarmSdk.Chunks;
 using Etherna.SwarmSdk.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -72,6 +73,57 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         // Tests.
+
+        [Theory]
+        [InlineData(0)] //the root
+        [InlineData(1)] //an intermediate chunk
+        [InlineData(152)] //a data chunk
+        public async Task ADryRunCountsAsMissingAChunkTheRedundancyRecovers(int lostChunkIndex)
+        {
+            // Setup.
+            //a content uploaded with redundancy, held with its parities and the replicas of its root, but one chunk
+            var (pin, _) = await NewPinnedContentAsync(RedundancyLevel.Medium);
+            List<SwarmChunk> contentChunks = [];
+            await new ChunkTraverser(node.Chunks).TraverseAsync(
+                pin.Reference!.Value,
+                (chunk, _) =>
+                {
+                    contentChunks.Add(chunk);
+                    return Task.CompletedTask;
+                },
+                (_, _) => Task.CompletedTask,
+                _ => Task.CompletedTask,
+                cancellationToken: TestContext.Current.CancellationToken);
+            var lostHash = contentChunks //from the root down to the data chunks, by the data each one covers
+                .OrderByDescending(c => SwarmCac.SpanToLength(((SwarmCac)c).Span.Span))
+                .ElementAt(lostChunkIndex)
+                .Hash;
+            db.SwarmChunks.RemoveAll(c => c.Id == lostHash);
+            var heldChunks = db.SwarmChunks.ToArray();
+
+            // Action.
+            var dryResult = await service.CheckPinsAsync(
+                pin.Reference!.Value,
+                true,
+                TestContext.Current.CancellationToken);
+            var chunksAfterDryRun = db.SwarmChunks.ToArray();
+            var result = await service.CheckPinsAsync(
+                pin.Reference!.Value,
+                false,
+                TestContext.Current.CancellationToken);
+
+            // Assert.
+            Assert.Equal(153, contentChunks.Count);
+            Assert.Equal([lostHash], dryResult.MissingChunks);
+            Assert.Empty(dryResult.InvalidChunks);
+            Assert.Equal(contentChunks.Count, dryResult.TotalChunks);
+            //the same counts of a check that writes
+            Assert.Equal(result.MissingChunks, dryResult.MissingChunks);
+            Assert.Equal(result.InvalidChunks, dryResult.InvalidChunks);
+            Assert.Equal(result.TotalChunks, dryResult.TotalChunks);
+            //and nothing written: the recovered chunk is not saved
+            Assert.Equal(heldChunks, chunksAfterDryRun);
+        }
 
         [Fact]
         public async Task ADryRunLeavesWithoutThePinAChunkHeldWithoutItAndCountsItHeld()
@@ -511,12 +563,13 @@ namespace Etherna.Beehive.Services.Domain
         /// A content uploaded to the node and held by beehive in full, every chunk document carrying the pin,
         /// declared succeeded
         /// </summary>
-        private async Task<(ChunkPin Pin, SwarmHash[] ContentHashes)> NewPinnedContentAsync()
+        private async Task<(ChunkPin Pin, SwarmHash[] ContentHashes)> NewPinnedContentAsync(
+            RedundancyLevel redundancyLevel = RedundancyLevel.None)
         {
-            var reference = await TestContents.UploadContentAsync(node.Chunks);
+            var reference = await TestContents.UploadContentAsync(node.Chunks, redundancyLevel);
             var pin = NewPin(reference);
             foreach (var chunk in node.Chunks.AllChunks.Values)
-                db.AddChunk(NewChunkDocument(chunk.Hash, chunk.GetFullPayloadToByteArray(), false, pin));
+                db.AddChunk(NewChunkDocument(chunk.Hash, chunk.GetFullPayloadToByteArray(), chunk is SwarmSoc, pin));
             pin.UpdateProcessed([], node.Chunks.AllChunks.Count);
             return (pin, [.. node.Chunks.AllChunks.Keys]);
         }

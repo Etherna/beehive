@@ -28,11 +28,12 @@ namespace Etherna.Beehive.Services.Domain
         /// Check whether beehive holds the content of a pinned reference, once for every pin of it (a database holds
         /// more than one where uploads pinned a content pinned already, before the pins of a reference were unique,
         /// until <see cref="CorrectPinsAsync"/> merges them), reading its own chunks keyed by hash only, never the nodes
-        /// nor the deprecated stores. A chunk held without one of the pins of the reference among its references
-        /// takes it, and counts as held. A chunk that is not a well formed node of the content's tree is counted
-        /// invalid, and the check stops at it
+        /// nor the deprecated stores. A chunk beehive doesn't hold is missing, even when the redundancy of the content
+        /// can recover it. A chunk held without one of the pins of the reference among its references takes it, and
+        /// counts as held. A chunk that is not a well formed node of the content's tree is counted invalid, and the
+        /// check stops at it
         /// </summary>
-        /// <param name="dryRun">Whether the check writes nothing: a chunk held without one of the pins among its references counts as held all the same, and is left without it</param>
+        /// <param name="dryRun">Whether the check writes nothing, with the same counts: a chunk held without one of the pins among its references counts as held all the same, and is left without it</param>
         /// <returns>The chunks of the content, the missing and the invalid ones</returns>
         Task<PinCheckResult> CheckPinsAsync(
             SwarmReference reference,
