@@ -21,7 +21,7 @@ Frontend assets are bundled by esbuild (JS) plus Dart Sass + Autoprefixer (SCSS)
 
 Running the app requires a reachable **MongoDB** instance — supply `ConnectionStrings:BeehiveDb` and `ConnectionStrings:HangfireDb` (config or environment), plus `Elastic:Urls` for the Serilog sink and the `ASPNETCORE_ENVIRONMENT` variable. The easiest way to run locally with its dependencies is the Docker Compose sample under [samples/docker-beehive-sample](samples/docker-beehive-sample). `Directory.Build.props` sets `NuGetAuditMode=direct`, so only direct package vulnerabilities are audited.
 
-Docker: `docker build .` (uses `Dockerfile`, which installs Node 26 and runs `dotnet test` in the build stage, and exposes port `1633`). The publish stage publishes the host project, `src/Beehive/Beehive.csproj`, never the solution: a solution published with `-o` copies every project into the same folder, the test projects included, and a test dependency can replace an assembly of the host in the image. The container runs as the unprivileged user of the `aspnet` image (`USER $APP_UID`, uid 1654), which can't write in `/app`, owned by root: the host writes only in the temporary folder and in the home of the user (the data protection keys of the framework), and a new path written at runtime has to be one that user can write.
+Docker: `docker build .` (uses `Dockerfile`, which installs Node 26 and runs `dotnet test` in the build stage, and exposes port `1633`). The publish stage publishes the host project, `src/Beehive/Beehive.csproj`, never the solution: a solution published with `-o` copies every project into the same folder, the test projects included, and a test dependency can replace an assembly of the host in the image.
 
 ## Architecture
 
