@@ -28,7 +28,9 @@ using Etherna.SwarmSdk.Models;
 using Etherna.SwarmSdk.Services;
 using ICSharpCode.SharpZipLib.Tar;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 using System;
 using System.Collections.Generic;
@@ -192,7 +194,16 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             string? errorDocument)
         {
             var request = httpContextAccessor.HttpContext!.Request;
-            
+
+            // Read the media type without its parameters, in any case: a form always carries its boundary there.
+            // A content type that is no media type is the one of a single file, as in bee.
+            var mediaType = MediaTypeHeaderValue.TryParse(contentType, out var contentTypeValue) ?
+                contentTypeValue.MediaType :
+                default;
+            var isMultiPart = mediaType.Equals(
+                BeehiveHttpConsts.MultiPartFormDataContentType,
+                StringComparison.OrdinalIgnoreCase);
+
             var reference = await dataService.UploadAsync(
                 batchId,
                 null,
@@ -200,70 +211,80 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 pinContent,
                 async (chunkStore, postageStamper, cancellationToken) =>
                 {
-                    //upload directory
-                    if (isDirectory || contentType == BeehiveHttpConsts.MultiPartFormDataContentType)
+                    //upload directory. A form is always one, as in bee
+                    if (isDirectory || isMultiPart)
                     {
                         var tempDirectory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
                         try
                         {
                             // Extract files in temp directory.
                             Directory.CreateDirectory(tempDirectory);
-                            switch (contentType)
+                            if (isMultiPart)
                             {
-                                case BeehiveHttpConsts.MultiPartFormDataContentType:
-                                    foreach (var file in request.Form.Files)
-                                    {
-                                        // The name of the file carries the directory structure.
-                                        var filePath = GetUploadedFilePath(tempDirectory, file.FileName);
+                                // Read the form a part at a time by its boundary, each part to its file. The
+                                // form of the request (request.Form) would write every file to disk a first
+                                // time, refuse a file over 128 MB, and take a part without a filename as a
+                                // text value, never as a file.
+                                var boundary = HeaderUtilities.RemoveQuotes(contentTypeValue!.Boundary);
+                                if (StringSegment.IsNullOrEmpty(boundary))
+                                    throw new InvalidDataException("The content type of the form has no boundary");
 
-                                        // Ensure directory structure exists.
-                                        var parentDirPath = Path.GetDirectoryName(filePath);
-                                        if (!string.IsNullOrEmpty(parentDirPath))
-                                            Directory.CreateDirectory(parentDirPath);
+                                var formReader = new MultipartReader(boundary.ToString(), request.Body);
+                                while (await formReader.ReadNextSectionAsync(cancellationToken) is { } section)
+                                {
+                                    // The name of the file carries the directory structure: it is the filename
+                                    // of the part, or its name when it has none, as bee is given a file in a
+                                    // folder.
+                                    var filePath = GetUploadedFilePath(
+                                        tempDirectory,
+                                        section.AsFileSection()?.FileName ?? section.AsFormDataSection()?.Name ?? "");
 
-                                        // Save file content to the determined path.
-                                        await using var fileStream = new FileStream(filePath, FileMode.Create,
-                                            FileAccess.Write);
-                                        await file.CopyToAsync(fileStream, cancellationToken);
-                                    }
+                                    // Ensure directory structure exists.
+                                    var parentDirPath = Path.GetDirectoryName(filePath);
+                                    if (!string.IsNullOrEmpty(parentDirPath))
+                                        Directory.CreateDirectory(parentDirPath);
 
-                                    break;
-
-                                case BeehiveHttpConsts.ApplicationTarContentType:
-                                    await using (var tarInput = new TarInputStream(request.Body, Encoding.UTF8))
-                                    {
-                                        while (await tarInput.GetNextEntryAsync(cancellationToken) is
-                                               { } entry)
-                                        {
-                                            // A hard link is a file whose content is in another entry: refuse it,
-                                            // or the upload would silently miss a file.
-                                            if (entry.TarHeader.TypeFlag is TarHeader.LF_LINK)
-                                                throw new InvalidDataException(
-                                                    $"The uploaded file \"{entry.Name}\" is a hard link, its content is not in its entry");
-
-                                            // Take the regular files only: a directory is created by the files it
-                                            // holds, a symbolic link or a device has no content to upload.
-                                            if (entry.IsDirectory ||
-                                                entry.TarHeader.TypeFlag is not (TarHeader.LF_NORMAL or TarHeader.LF_OLDNORM))
-                                                continue;
-
-                                            var outputPath = GetUploadedFilePath(tempDirectory, entry.Name);
-                                            var parentDir = Path.GetDirectoryName(outputPath);
-                                            if (parentDir != null && !Directory.Exists(parentDir))
-                                                Directory.CreateDirectory(parentDir);
-
-                                            await using var outputStream = File.Create(outputPath);
-                                            await tarInput.CopyEntryContentsAsync(outputStream, cancellationToken);
-                                        }
-                                    }
-
-                                    break;
-
-                                default:
-                                    throw new ArgumentException(
-                                        "Invalid content-type for directory upload",
-                                        nameof(contentType));
+                                    // Save file content to the determined path.
+                                    await using var fileStream = new FileStream(filePath, FileMode.Create,
+                                        FileAccess.Write);
+                                    await section.Body.CopyToAsync(fileStream, cancellationToken);
+                                }
                             }
+                            else if (mediaType.Equals(
+                                         BeehiveHttpConsts.ApplicationTarContentType,
+                                         StringComparison.OrdinalIgnoreCase))
+                            {
+                                await using (var tarInput = new TarInputStream(request.Body, Encoding.UTF8))
+                                {
+                                    while (await tarInput.GetNextEntryAsync(cancellationToken) is
+                                           { } entry)
+                                    {
+                                        // A hard link is a file whose content is in another entry: refuse it,
+                                        // or the upload would silently miss a file.
+                                        if (entry.TarHeader.TypeFlag is TarHeader.LF_LINK)
+                                            throw new InvalidDataException(
+                                                $"The uploaded file \"{entry.Name}\" is a hard link, its content is not in its entry");
+
+                                        // Take the regular files only: a directory is created by the files it
+                                        // holds, a symbolic link or a device has no content to upload.
+                                        if (entry.IsDirectory ||
+                                            entry.TarHeader.TypeFlag is not (TarHeader.LF_NORMAL or TarHeader.LF_OLDNORM))
+                                            continue;
+
+                                        var outputPath = GetUploadedFilePath(tempDirectory, entry.Name);
+                                        var parentDir = Path.GetDirectoryName(outputPath);
+                                        if (parentDir != null && !Directory.Exists(parentDir))
+                                            Directory.CreateDirectory(parentDir);
+
+                                        await using var outputStream = File.Create(outputPath);
+                                        await tarInput.CopyEntryContentsAsync(outputStream, cancellationToken);
+                                    }
+                                }
+                            }
+                            else
+                                throw new ArgumentException(
+                                    "Invalid content-type for directory upload",
+                                    nameof(contentType));
 
                             // Upload directory.
                             return (await beeNetChunkService.UploadDirectoryAsync(
