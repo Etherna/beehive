@@ -29,6 +29,7 @@ using Moq;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Formats.Tar;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -46,7 +47,9 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         private const string ErrorDocumentName = "404.html";
         private const string IndexDocument = "<h1>Hello Swarm</h1>";
         private const string IndexDocumentName = "index.html";
+        private const string MultiPartContentType = "multipart/form-data";
         private const string OwnerPrivateKey = "0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d";
+        private const string TarContentType = "application/x-tar";
 
         // Tests.
 
@@ -232,6 +235,134 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             Assert.Empty(env.GetResponseBody());
         }
 
+        [Theory]
+        [InlineData(MultiPartContentType)]
+        [InlineData(TarContentType)]
+        public async Task UploadOfADirectoryKeepsItsNestedFiles(string contentType)
+        {
+            // Setup.
+            var env = new HandlerTestEnvironment();
+            SetUploadedFiles(env, contentType, "index.html", "assets/css/site.css", "./assets/../about.html");
+
+            // Action.
+            var (reference, chunks) = await UploadDirectoryAsync(env, contentType);
+
+            // Assert.
+            Assert.Equal(StatusCodes.Status201Created, env.HttpContext.Response.StatusCode);
+            foreach (var path in new[] { "index.html", "assets/css/site.css", "about.html" })
+                Assert.Equal(StatusCodes.Status200OK, await DownloadStatusOfAsync(chunks, $"{reference}/{path}"));
+        }
+
+        [Fact]
+        public async Task UploadOfATarTakesItsRegularFilesOnly()
+        {
+            // Setup.
+            //an archive as "tar -C <folder> ." makes it, with its directories, holding also symbolic links and a fifo
+            var env = new HandlerTestEnvironment();
+            SetUploadedTar(env,
+                new PaxTarEntry(TarEntryType.Directory, "./"),
+                new PaxTarEntry(TarEntryType.Directory, "./assets/"),
+                NewTarFile("./assets/site.css"),
+                new PaxTarEntry(TarEntryType.Fifo, "./fifo"),
+                new PaxTarEntry(TarEntryType.SymbolicLink, "./symbolic") { LinkName = "./assets/site.css" },
+                new PaxTarEntry(TarEntryType.SymbolicLink, "./folder") { LinkName = Path.GetTempPath() },
+                NewTarFile("./folder/file.txt"));
+
+            // Action.
+            var (reference, chunks) = await UploadDirectoryAsync(env, TarContentType);
+
+            // Assert.
+            //the link is not followed: the file under its name is in a folder of the upload
+            Assert.Equal(StatusCodes.Status201Created, env.HttpContext.Response.StatusCode);
+            foreach (var path in new[] { "assets/site.css", "folder/file.txt" })
+                Assert.Equal(StatusCodes.Status200OK, await DownloadStatusOfAsync(chunks, $"{reference}/{path}"));
+            foreach (var path in new[] { "fifo", "symbolic" })
+                Assert.Equal(StatusCodes.Status404NotFound, await DownloadStatusOfAsync(chunks, $"{reference}/{path}"));
+        }
+
+        [Theory]
+        [InlineData(MultiPartContentType, false)]
+        [InlineData(MultiPartContentType, true)]
+        [InlineData(TarContentType, false)]
+        [InlineData(TarContentType, true)]
+        public async Task UploadRefusesAFileOutsideOfItsDirectory(string contentType, bool isAbsolute)
+        {
+            // Setup.
+            //the upload is extracted in a folder of the temporary one: the file would be beside it
+            var fileName = $"{nameof(UploadRefusesAFileOutsideOfItsDirectory)}-{Guid.NewGuid():N}";
+            var outsidePath = Path.Combine(Path.GetTempPath(), fileName);
+            var env = new HandlerTestEnvironment();
+            SetUploadedFiles(env, contentType, "index.html", isAbsolute ? outsidePath : $"assets/../../{fileName}");
+
+            try
+            {
+                // Action.
+                var (reference, _) = await UploadDirectoryAsync(env, contentType);
+
+                // Assert.
+                Assert.Equal(StatusCodes.Status400BadRequest, env.HttpContext.Response.StatusCode);
+                Assert.Null(reference);
+                Assert.False(File.Exists(outsidePath));
+            }
+            finally
+            {
+                File.Delete(outsidePath);
+            }
+        }
+
+        [Fact]
+        public async Task UploadRefusesATarHoldingAHardLink()
+        {
+            // Setup.
+            //the second of two names of a file, which tar archives without the content
+            var env = new HandlerTestEnvironment();
+            SetUploadedTar(env,
+                NewTarFile("./index.html"),
+                new PaxTarEntry(TarEntryType.HardLink, "./home.html") { LinkName = "./index.html" });
+
+            // Action.
+            await UploadDirectoryAsync(env, TarContentType);
+
+            // Assert.
+            Assert.Equal(StatusCodes.Status400BadRequest, env.HttpContext.Response.StatusCode);
+        }
+
+        [Theory]
+        [InlineData("file.txt", "file.txt")]
+        [InlineData("a/b/file.txt", "a/b/file.txt")]
+        [InlineData("./a/../file.txt", "file.txt")]
+        [InlineData("../upload/file.txt", "file.txt")]
+        [InlineData("..file", "..file")]
+        public void UploadedFilePathIsInsideItsDirectory(string fileName, string expectedRelativePath)
+        {
+            // Setup.
+            //the temporary folder comes from the environment, which can give it in any form
+            var directoryPath = Path.Combine(Path.GetTempPath(), "other", "..", "upload");
+
+            // Action.
+            var filePath = BzzApiHandler.GetUploadedFilePath(directoryPath, fileName);
+
+            // Assert.
+            Assert.Equal(Path.GetFullPath(Path.Combine(directoryPath, expectedRelativePath)), filePath);
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData(".")]
+        [InlineData("..")]
+        [InlineData("../file.txt")]
+        [InlineData("a/../../file.txt")]
+        [InlineData("../upload-other/file.txt")] //the path only starts as the one of the directory
+        [InlineData("/file.txt")]
+        public void UploadedFilePathOutsideOfItsDirectoryIsRefused(string fileName)
+        {
+            // Setup.
+            var directoryPath = Path.Combine(Path.GetTempPath(), "upload");
+
+            // Assert.
+            Assert.Throws<InvalidDataException>(() => BzzApiHandler.GetUploadedFilePath(directoryPath, fileName));
+        }
+
         [Fact]
         public async Task UploadTagsTheResponseWithTheReferenceOfTheContent()
         {
@@ -270,6 +401,21 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         }
 
         // Helpers.
+        /// <summary>
+        /// The status beehive answers the download of an address with, holding the given chunks
+        /// </summary>
+        private static async Task<int> DownloadStatusOfAsync(MemoryChunkStore chunks, string address)
+        {
+            var env = NewEnvironmentHolding(chunks);
+            var handler = NewHandler(env);
+            await env.ExecuteSwarmApiAsync(() => handler.DownloadBzzAsync(
+                address,
+                RedundancyLevel.None,
+                RedundancyStrategy.None,
+                false));
+            return env.HttpContext.Response.StatusCode;
+        }
+
         /// <summary>
         /// An environment whose db holds every chunk of the given store, beside a healthy node holding none
         /// </summary>
@@ -330,6 +476,9 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 postageStamper: new FakePostageStamper(),
                 chunkStore: chunks)).Reference;
 
+        private static PaxTarEntry NewTarFile(string name) =>
+            new(TarEntryType.RegularFile, name) { DataStream = new MemoryStream(Encoding.UTF8.GetBytes(name)) };
+
         /// <summary>
         /// The reference of a document, as the upload of a website hashes it
         /// </summary>
@@ -343,6 +492,77 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 0,
                 null);
             return await hasherPipeline.HashDataAsync(Encoding.UTF8.GetBytes(document));
+        }
+
+        /// <summary>
+        /// Set the request of an upload of files with the given names, in the format of the content type
+        /// </summary>
+        private static void SetUploadedFiles(HandlerTestEnvironment env, string contentType, params string[] names)
+        {
+            if (contentType == TarContentType)
+            {
+                SetUploadedTar(env, names.Select(NewTarFile).ToArray());
+                return;
+            }
+
+            var files = new FormFileCollection();
+            files.AddRange(names.Select(n =>
+                new FormFile(new MemoryStream(Encoding.UTF8.GetBytes(n)), 0, Encoding.UTF8.GetByteCount(n), "file", n)));
+            env.HttpContext.Request.Form = new FormCollection(null, files);
+        }
+
+        private static void SetUploadedTar(HandlerTestEnvironment env, params PaxTarEntry[] entries)
+        {
+            var archive = new MemoryStream();
+            using (var writer = new TarWriter(archive, leaveOpen: true))
+                foreach (var entry in entries)
+                    writer.WriteEntry(entry);
+            archive.Position = 0;
+            env.HttpContext.Request.Body = archive;
+        }
+
+        /// <summary>
+        /// Upload the directory of the request: its reference, null when the upload failed, and the chunks it made
+        /// </summary>
+        private static async Task<(SwarmReference? Reference, MemoryChunkStore Chunks)> UploadDirectoryAsync(
+            HandlerTestEnvironment env,
+            string contentType)
+        {
+            SwarmReference? reference = null;
+            var chunks = new MemoryChunkStore();
+            var dataServiceMock = new Mock<IDataService>();
+            dataServiceMock.Setup(s => s.UploadAsync(
+                    It.IsAny<PostageBatchId>(),
+                    It.IsAny<EthAddress?>(),
+                    It.IsAny<bool>(),
+                    It.IsAny<bool>(),
+                    It.IsAny<Func<IChunkStore, IPostageStamper, CancellationToken, Task<SwarmReference>>>(),
+                    It.IsAny<IDictionary<SwarmHash, PostageStamp>?>()))
+                .Returns(async (
+                    PostageBatchId _,
+                    EthAddress? _,
+                    bool _,
+                    bool _,
+                    Func<IChunkStore, IPostageStamper, CancellationToken, Task<SwarmReference>> upload,
+                    IDictionary<SwarmHash, PostageStamp>? _) =>
+                {
+                    reference = await upload(chunks, new FakePostageStamper(), TestContext.Current.CancellationToken);
+                    return reference.Value;
+                });
+            var handler = NewHandler(env, dataService: dataServiceMock.Object);
+
+            await env.ExecuteSwarmApiAsync(() => handler.UploadBzzAsync(
+                null,
+                PostageBatchId.Zero,
+                0,
+                false,
+                false,
+                RedundancyLevel.None,
+                contentType,
+                true,
+                null,
+                null));
+            return (reference, chunks);
         }
 
         /// <summary>
