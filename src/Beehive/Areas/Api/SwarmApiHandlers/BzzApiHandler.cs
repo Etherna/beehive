@@ -39,7 +39,6 @@ using System.IO;
 using System.Linq;
 using System.Net.Mime;
 using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 
 namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
@@ -55,6 +54,10 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         ISerializerModifierAccessor serializerModifierAccessor)
         : IBzzApiHandler
     {
+        // Consts.
+        private const int FormReadBufferSize = 81920; //as a stream copy
+
+        // Methods.
         [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The chunk store is disposed with the response, which streams through it")]
         public async Task<IResult> DownloadBzzAsync(
             string address,
@@ -230,7 +233,8 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                                     throw new InvalidDataException("The content type of the form has no boundary");
 
                                 var formReader = new MultipartReader(boundary.ToString(), request.Body);
-                                while (await formReader.ReadNextSectionAsync(cancellationToken) is { } section)
+                                var buffer = new byte[FormReadBufferSize];
+                                while (await ReadFormAsync(formReader.ReadNextSectionAsync(cancellationToken)) is { } section)
                                 {
                                     // The name of the file carries the directory structure: it is the filename
                                     // of the part, or its name when it has none, as bee is given a file in a
@@ -244,10 +248,14 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                                     if (!string.IsNullOrEmpty(parentDirPath))
                                         Directory.CreateDirectory(parentDirPath);
 
-                                    // Save file content to the determined path.
+                                    // Save file content to the determined path. The part is read apart from the
+                                    // write of its file: a failed read is a form that is not valid, a failed
+                                    // write a failure of beehive.
                                     await using var fileStream = new FileStream(filePath, FileMode.Create,
                                         FileAccess.Write);
-                                    await section.Body.CopyToAsync(fileStream, cancellationToken);
+                                    int read;
+                                    while ((read = await ReadFormAsync(section.Body.ReadAsync(buffer, cancellationToken).AsTask())) > 0)
+                                        await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                                 }
                             }
                             else if (mediaType.Equals(
@@ -348,5 +356,22 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
 
         private static IResult NewPermanentRedirectResult(SwarmAddress address, QueryString queryString) =>
             Results.Redirect("/bzz/" + address + queryString, permanent: true, preserveMethod: true);
+
+        /// <summary>
+        /// The outcome of a read of the form of an upload. A form that ends before its closing boundary fails the
+        /// read with the plain <see cref="IOException"/> of its reader: the request is not valid. A connection
+        /// that broke off fails it with an exception of its own type, left as it is
+        /// </summary>
+        private static async Task<T> ReadFormAsync<T>(Task<T> read)
+        {
+            try
+            {
+                return await read;
+            }
+            catch (IOException e) when (e.GetType() == typeof(IOException))
+            {
+                throw new InvalidDataException("The form of the upload ends before its closing boundary", e);
+            }
+        }
     }
 }

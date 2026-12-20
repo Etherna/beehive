@@ -22,6 +22,7 @@ using Etherna.SwarmSdk.Hashing.Signer;
 using Etherna.SwarmSdk.Models;
 using Etherna.SwarmSdk.Services;
 using Etherna.SwarmSdk.Stores;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Net.Http.Headers;
@@ -291,6 +292,26 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         }
 
         [Fact]
+        public async Task UploadOfAFormWhoseConnectionBreaksOffIsAbandoned()
+        {
+            // Setup.
+            //the client sends the beginning of a form, then its connection is reset
+            var env = new HandlerTestEnvironment();
+            SetUploadedFiles(env, false, "index.html");
+            var form = ((MemoryStream)env.HttpContext.Request.Body).ToArray();
+            env.HttpContext.Request.Body = new ResetConnectionStream(form[..^30]);
+            env.HttpContext.RequestAborted = new CancellationToken(true);
+
+            // Action.
+            var (reference, _) = await UploadDirectoryAsync(env, MultiPartContentType);
+
+            // Assert.
+            //nobody reads an answer: the request is not answered as a form that is not valid
+            Assert.Equal(StatusCodes.Status499ClientClosedRequest, env.HttpContext.Response.StatusCode);
+            Assert.Null(reference);
+        }
+
+        [Fact]
         public async Task UploadOfATarTakesItsRegularFilesOnly()
         {
             // Setup.
@@ -345,6 +366,25 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             {
                 File.Delete(outsidePath);
             }
+        }
+
+        [Theory]
+        [InlineData(MultiPartContentType, 30)] //the form ends inside its part
+        [InlineData("multipart/form-data; boundary=another-boundary", 0)] //the form has not the boundary of its header
+        public async Task UploadRefusesAFormEndingBeforeItsClosingBoundary(string contentType, int missingBytes)
+        {
+            // Setup.
+            var env = new HandlerTestEnvironment();
+            SetUploadedFiles(env, false, "index.html");
+            env.HttpContext.Request.Body.SetLength(env.HttpContext.Request.Body.Length - missingBytes);
+
+            // Action.
+            var (reference, _) = await UploadDirectoryAsync(env, contentType);
+
+            // Assert.
+            //the request is not valid: nothing of beehive failed
+            Assert.Equal(StatusCodes.Status400BadRequest, env.HttpContext.Response.StatusCode);
+            Assert.Null(reference);
         }
 
         [Theory]
@@ -638,6 +678,22 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 ReadHashes.Add(hash);
                 return base.GetAsync(hash, cancellationToken);
             }
+        }
+
+        /// <summary>
+        /// The body of a request whose connection is reset once the bytes received are read
+        /// </summary>
+        private sealed class ResetConnectionStream(byte[] received) : MemoryStream(received)
+        {
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+                Position < Length ?
+                    base.ReadAsync(buffer, offset, count, cancellationToken) :
+                    throw new ConnectionResetException("Connection reset by peer");
+
+            public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+                Position < Length ?
+                    base.ReadAsync(buffer, cancellationToken) :
+                    throw new ConnectionResetException("Connection reset by peer");
         }
     }
 }
