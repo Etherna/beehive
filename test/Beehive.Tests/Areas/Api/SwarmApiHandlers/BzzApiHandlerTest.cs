@@ -30,6 +30,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Formats.Tar;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -47,7 +48,8 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         private const string ErrorDocumentName = "404.html";
         private const string IndexDocument = "<h1>Hello Swarm</h1>";
         private const string IndexDocumentName = "index.html";
-        private const string MultiPartContentType = "multipart/form-data";
+        private const string MultiPartBoundary = "upload-boundary";
+        private const string MultiPartContentType = "multipart/form-data; boundary=" + MultiPartBoundary;
         private const string OwnerPrivateKey = "0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d";
         private const string TarContentType = "application/x-tar";
 
@@ -236,13 +238,15 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         }
 
         [Theory]
-        [InlineData(MultiPartContentType)]
-        [InlineData(TarContentType)]
-        public async Task UploadOfADirectoryKeepsItsNestedFiles(string contentType)
+        [InlineData(MultiPartContentType, false)]
+        [InlineData("Multipart/Form-Data; Boundary=\"" + MultiPartBoundary + "\"", false)]
+        [InlineData(TarContentType, true)]
+        [InlineData("Application/X-Tar; charset=binary", true)]
+        public async Task UploadOfADirectoryKeepsItsNestedFiles(string contentType, bool isTar)
         {
             // Setup.
             var env = new HandlerTestEnvironment();
-            SetUploadedFiles(env, contentType, "index.html", "assets/css/site.css", "./assets/../about.html");
+            SetUploadedFiles(env, isTar, "index.html", "assets/css/site.css", "./assets/../about.html");
 
             // Action.
             var (reference, chunks) = await UploadDirectoryAsync(env, contentType);
@@ -251,6 +255,39 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             Assert.Equal(StatusCodes.Status201Created, env.HttpContext.Response.StatusCode);
             foreach (var path in new[] { "index.html", "assets/css/site.css", "about.html" })
                 Assert.Equal(StatusCodes.Status200OK, await DownloadStatusOfAsync(chunks, $"{reference}/{path}"));
+        }
+
+        [Fact]
+        public async Task UploadOfAFormIsADirectoryWithoutItsHeader()
+        {
+            // Setup.
+            var env = new HandlerTestEnvironment();
+            SetUploadedFiles(env, false, "index.html");
+
+            // Action.
+            var (reference, chunks) = await UploadDirectoryAsync(env, MultiPartContentType, isDirectory: false);
+
+            // Assert.
+            //the file of the form, not the form as a file
+            Assert.Equal(StatusCodes.Status201Created, env.HttpContext.Response.StatusCode);
+            Assert.Equal(StatusCodes.Status200OK, await DownloadStatusOfAsync(chunks, $"{reference}/index.html"));
+        }
+
+        [Theory]
+        [InlineData("form-data; name=\"assets/site.css\"")] //no filename: the name, as bee is given a file in a folder
+        [InlineData("form-data; name=file; filename=other.css; filename*=utf-8''assets%2Fsite.css")] //the encoded filename first
+        public async Task UploadOfAFormTakesThePathOfAFileFromItsPart(string contentDisposition)
+        {
+            // Setup.
+            var env = new HandlerTestEnvironment();
+            SetUploadedForm(env, "form-data; name=\"file\"; filename=\"index.html\"", contentDisposition);
+
+            // Action.
+            var (reference, chunks) = await UploadDirectoryAsync(env, MultiPartContentType);
+
+            // Assert.
+            Assert.Equal(StatusCodes.Status201Created, env.HttpContext.Response.StatusCode);
+            Assert.Equal(StatusCodes.Status200OK, await DownloadStatusOfAsync(chunks, $"{reference}/assets/site.css"));
         }
 
         [Fact]
@@ -292,7 +329,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             var fileName = $"{nameof(UploadRefusesAFileOutsideOfItsDirectory)}-{Guid.NewGuid():N}";
             var outsidePath = Path.Combine(Path.GetTempPath(), fileName);
             var env = new HandlerTestEnvironment();
-            SetUploadedFiles(env, contentType, "index.html", isAbsolute ? outsidePath : $"assets/../../{fileName}");
+            SetUploadedFiles(env, contentType == TarContentType, "index.html", isAbsolute ? outsidePath : $"assets/../../{fileName}");
 
             try
             {
@@ -308,6 +345,23 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             {
                 File.Delete(outsidePath);
             }
+        }
+
+        [Theory]
+        [InlineData("multipart/form-data")]
+        [InlineData("multipart/form-data; boundary=\"\"")]
+        public async Task UploadRefusesAFormWithoutBoundary(string contentType)
+        {
+            // Setup.
+            var env = new HandlerTestEnvironment();
+            SetUploadedFiles(env, false, "index.html");
+
+            // Action.
+            var (reference, _) = await UploadDirectoryAsync(env, contentType);
+
+            // Assert.
+            Assert.Equal(StatusCodes.Status400BadRequest, env.HttpContext.Response.StatusCode);
+            Assert.Null(reference);
         }
 
         [Fact]
@@ -495,20 +549,26 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         }
 
         /// <summary>
-        /// Set the request of an upload of files with the given names, in the format of the content type
+        /// Set the request of an upload of files with the given names: a tar, or a form as a browser sends it
         /// </summary>
-        private static void SetUploadedFiles(HandlerTestEnvironment env, string contentType, params string[] names)
+        private static void SetUploadedFiles(HandlerTestEnvironment env, bool asTar, params string[] names)
         {
-            if (contentType == TarContentType)
-            {
+            if (asTar)
                 SetUploadedTar(env, names.Select(NewTarFile).ToArray());
-                return;
-            }
+            else
+                SetUploadedForm(env, names.Select(n => $"form-data; name=\"file\"; filename=\"{n}\"").ToArray());
+        }
 
-            var files = new FormFileCollection();
-            files.AddRange(names.Select(n =>
-                new FormFile(new MemoryStream(Encoding.UTF8.GetBytes(n)), 0, Encoding.UTF8.GetByteCount(n), "file", n)));
-            env.HttpContext.Request.Form = new FormCollection(null, files);
+        /// <summary>
+        /// Set the request of an upload of a form, a part for each given content disposition
+        /// </summary>
+        private static void SetUploadedForm(HandlerTestEnvironment env, params string[] contentDispositions)
+        {
+            var form = new StringBuilder();
+            foreach (var contentDisposition in contentDispositions)
+                form.Append(CultureInfo.InvariantCulture, $"--{MultiPartBoundary}\r\nContent-Disposition: {contentDisposition}\r\n\r\ncontent\r\n");
+            form.Append(CultureInfo.InvariantCulture, $"--{MultiPartBoundary}--\r\n");
+            env.HttpContext.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(form.ToString()));
         }
 
         private static void SetUploadedTar(HandlerTestEnvironment env, params PaxTarEntry[] entries)
@@ -526,7 +586,8 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         /// </summary>
         private static async Task<(SwarmReference? Reference, MemoryChunkStore Chunks)> UploadDirectoryAsync(
             HandlerTestEnvironment env,
-            string contentType)
+            string contentType,
+            bool isDirectory = true)
         {
             SwarmReference? reference = null;
             var chunks = new MemoryChunkStore();
@@ -559,7 +620,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 false,
                 RedundancyLevel.None,
                 contentType,
-                true,
+                isDirectory,
                 null,
                 null));
             return (reference, chunks);
