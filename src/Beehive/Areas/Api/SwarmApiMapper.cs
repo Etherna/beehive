@@ -370,8 +370,9 @@ namespace Etherna.Beehive.Areas.Api
             
             //readiness
             builder.MapGet("/readiness",
-                    (IReadinessApiHandler handler) => handler.GetReadinessStatus())
-                .Produces<ReadinessDto>();
+                    (IReadinessApiHandler handler) => handler.GetReadinessStatusAsync())
+                .Produces<ReadinessDto>()
+                .Produces<ReadinessDto>(StatusCodes.Status400BadRequest);
             
             //soc
             builder.MapGet("/soc/{owner}/{id}",

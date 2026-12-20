@@ -14,10 +14,26 @@
 
 namespace Etherna.Beehive.Areas.Api.DtoModels
 {
+    /// <summary>
+    /// The health of beehive, in the body a bee node answers
+    /// </summary>
     public sealed class HealthDto(string status, string version, string apiVersion)
     {
+        /// <summary>
+        /// Always "ok": a beehive that answers is alive
+        /// </summary>
         public string Status { get; } = status;
+
+        /// <summary>
+        /// The version of beehive: "beehive-" followed by the semver of its release, as "beehive-0.4.12". The prefix
+        /// tells a beehive from a bee node, which answers the version of its build with no prefix
+        /// </summary>
         public string Version { get; } = version;
+
+        /// <summary>
+        /// The version of the Swarm api beehive implements: a plain semver, the version of the api definition of
+        /// the bee release it follows, as a bee node answers it
+        /// </summary>
         public string ApiVersion { get; } = apiVersion;
     }
 }

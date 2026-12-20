@@ -19,6 +19,6 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
 {
     public interface IReadinessApiHandler
     {
-        Task<IResult> GetReadinessStatus();
+        Task<IResult> GetReadinessStatusAsync();
     }
 }

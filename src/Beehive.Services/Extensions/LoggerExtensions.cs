@@ -22,7 +22,7 @@ namespace Etherna.Beehive.Services.Extensions
 {
     /*
      * Always group similar log delegates by type, always use incremental event ids.
-     * Last event id is: 104
+     * Last event id is: 105
      */
     public static class LoggerExtensions
     {
@@ -558,6 +558,12 @@ namespace Etherna.Beehive.Services.Extensions
                 new EventId(99, nameof(PostageBatchPushesRequeuedOnNodeIsolated)),
                 "{ChunksCount} pushed chunks of Postage Batch with Id {PostageBatchId} are back in queue: its owner node {NodeId} is isolated, and took them with no peer to push them to");
 
+        private static readonly Action<ILogger, Exception> _readinessDbPingFailed =
+            LoggerMessage.Define(
+                LogLevel.Warning,
+                new EventId(105, nameof(ReadinessDbPingFailed)),
+                "Readiness answered not ready: the db didn't answer the ping");
+
         private static readonly Action<ILogger, string, Exception> _uploadPinNotDeleted =
             LoggerMessage.Define<string>(
                 LogLevel.Warning,
@@ -916,6 +922,9 @@ namespace Etherna.Beehive.Services.Extensions
 
         public static void PushChunksBackgroundServiceStopped(this ILogger logger) =>
             _pushChunksBackgroundServiceStopped(logger, null!);
+
+        public static void ReadinessDbPingFailed(this ILogger logger, Exception exception) =>
+            _readinessDbPingFailed(logger, exception);
 
         public static void SuccededToDepositBzzOnNodeChequeBook(this ILogger logger, string nodeId, BzzValue bzzDeposit, EthTxHash txHash) =>
             _succededToDepositBzzOnNodeChequeBook(logger, nodeId, bzzDeposit, txHash, null!);
