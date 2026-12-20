@@ -29,6 +29,7 @@ using Microsoft.Net.Http.Headers;
 using Nethereum.Hex.HexConvertors.Extensions;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks;
 
 namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
@@ -43,45 +44,45 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         ISerializerModifierAccessor serializerModifierAccessor)
         : IFeedsApiHandler
     {
-        public Task<IResult> CreateFeedRootManifestAsync(
+        public async Task<IResult> CreateFeedRootManifestAsync(
             EthAddress owner,
             SwarmFeedTopic topic,
             SwarmFeedType type,
             PostageBatchId batchId,
             ushort compactLevel,
-            bool pinContent) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var reference = await dataService.UploadAsync(
-                    batchId,
-                    null,
-                    compactLevel > 0,
-                    pinContent,
-                    async (chunkStore, postageStamper, cancellationToken) =>
+            bool pinContent)
+        {
+            var reference = await dataService.UploadAsync(
+                batchId,
+                null,
+                compactLevel > 0,
+                pinContent,
+                async (chunkStore, postageStamper, cancellationToken) =>
+                {
+                    SwarmFeedBase swarmFeed = type switch
                     {
-                        SwarmFeedBase swarmFeed = type switch
-                        {
-                            SwarmFeedType.Epoch => new SwarmEpochFeed(owner, topic),
-                            SwarmFeedType.Sequence => new SwarmSequenceFeed(owner, topic),
-                            _ => throw new InvalidOperationException(),
-                        };
-                    
-                        return await feedService.UploadFeedManifestAsync(
-                            swarmFeed,
-                            new Hasher(),
-                            compactLevel,
-                            postageStamper,
-                            chunkStore,
-                            cancellationToken);
-                    });
+                        SwarmFeedType.Epoch => new SwarmEpochFeed(owner, topic),
+                        SwarmFeedType.Sequence => new SwarmSequenceFeed(owner, topic),
+                        _ => throw new InvalidOperationException(),
+                    };
+                
+                    return await feedService.UploadFeedManifestAsync(
+                        swarmFeed,
+                        new Hasher(),
+                        compactLevel,
+                        postageStamper,
+                        chunkStore,
+                        cancellationToken);
+                });
 
-                return Results.Json(
-                    new ChunkReferenceDto(reference),
-                    CommonConsts.SwarmJsonSerializerOptions,
-                    statusCode: StatusCodes.Status201Created);
-            });
+            return Results.Json(
+                new ChunkReferenceDto(reference),
+                CommonConsts.SwarmJsonSerializerOptions,
+                statusCode: StatusCodes.Status201Created);
+        }
 
-        public Task<IResult> FindFeedUpdateAsync(
+        [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The chunk store is disposed with the response, which streams through it")]
+        public async Task<IResult> FindFeedUpdateAsync(
             EthAddress owner,
             SwarmFeedTopic topic,
             long? at,
@@ -90,92 +91,91 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             SwarmFeedType type,
             bool onlyRootChunk,
             RedundancyStrategy redundancyStrategy,
-            bool redundancyStrategyFallback) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
+            bool redundancyStrategyFallback)
+        {
+            // Init.
+            at ??= DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+            // Build feed.
+            SwarmFeedBase feed = type switch
             {
-                // Init.
-                at ??= DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-
-                // Build feed.
-                SwarmFeedBase feed = type switch
+                SwarmFeedType.Epoch => new SwarmEpochFeed(owner, topic),
+                SwarmFeedType.Sequence => new SwarmSequenceFeed(owner, topic),
+                _ => throw new InvalidOperationException()
+            };
+            SwarmFeedIndexBase? afterFeedIndex = after is null
+                ? null
+                : type switch
                 {
-                    SwarmFeedType.Epoch => new SwarmEpochFeed(owner, topic),
-                    SwarmFeedType.Sequence => new SwarmSequenceFeed(owner, topic),
-                    _ => throw new InvalidOperationException()
+                    SwarmFeedType.Epoch => new SwarmEpochFeedIndex(after.Value,
+                        afterLevel ?? SwarmEpochFeedIndex.MaxLevel, new Hasher()),
+                    SwarmFeedType.Sequence => new SwarmSequenceFeedIndex(after.Value),
+                    _ => throw new InvalidOperationException(),
                 };
-                SwarmFeedIndexBase? afterFeedIndex = after is null
-                    ? null
-                    : type switch
-                    {
-                        SwarmFeedType.Epoch => new SwarmEpochFeedIndex(after.Value,
-                            afterLevel ?? SwarmEpochFeedIndex.MaxLevel, new Hasher()),
-                        SwarmFeedType.Sequence => new SwarmSequenceFeedIndex(after.Value),
-                        _ => throw new InvalidOperationException(),
-                    };
 
-                // Find feed chunk at given moment. The store lives as long as the response: the data stream of the
-                // wrapped content reads the chunks through it, and the store saves the ones read from the nodes,
-                // while the body is written.
-                var httpContext = httpContextAccessor.HttpContext!;
-                var chunkStore = new BeehiveChunkStore(beeNodeLiveManager, dbContext, logger, serializerModifierAccessor);
-                httpContext.Response.RegisterForDisposeAsync(chunkStore);
-                var feedChunk = await feed.TryFindFeedChunkAtAsync(
-                    at.Value,
-                    afterFeedIndex,
-                    chunkStore,
-                    new Hasher());
-                if (feedChunk is null)
-                    throw new KeyNotFoundException("No feed update found");
+            // Find feed chunk at given moment. The store lives as long as the response: the data stream of the
+            // wrapped content reads the chunks through it, and the store saves the ones read from the nodes,
+            // while the body is written.
+            var httpContext = httpContextAccessor.HttpContext!;
+            var chunkStore = new BeehiveChunkStore(beeNodeLiveManager, dbContext, logger, serializerModifierAccessor);
+            httpContext.Response.RegisterForDisposeAsync(chunkStore);
+            var feedChunk = await feed.TryFindFeedChunkAtAsync(
+                at.Value,
+                afterFeedIndex,
+                chunkStore,
+                new Hasher());
+            if (feedChunk is null)
+                throw new KeyNotFoundException("No feed update found");
 
-                // Keep compatibility with Bee, and return next feed index if it's a sequence feed.
-                // Otherwise, it wouldn't be required because returning the current sequence index
-                // to find the next is trivial (prev+1). Instead, in case of an epoch feed, we would need
-                // an actual "at" value to compose it. In both cases better to do client side.
-                var nextFeedIndex = type == SwarmFeedType.Sequence ? feedChunk.Index.GetNext(0) : null;
+            // Keep compatibility with Bee, and return next feed index if it's a sequence feed.
+            // Otherwise, it wouldn't be required because returning the current sequence index
+            // to find the next is trivial (prev+1). Instead, in case of an epoch feed, we would need
+            // an actual "at" value to compose it. In both cases better to do client side.
+            var nextFeedIndex = type == SwarmFeedType.Sequence ? feedChunk.Index.GetNext(0) : null;
 
-                // Resolve wrapped chunk from feed chunk, auto-detecting legacy (v1) vs current (v2) payload.
-                var resolvedChunk = await feedChunk.ResolveWrappedChunkAsync(new SwarmChunkBmt(), chunkStore);
-                var wrappedChunk = resolvedChunk.Chunk;
+            // Resolve wrapped chunk from feed chunk, auto-detecting legacy (v1) vs current (v2) payload.
+            var resolvedChunk = await feedChunk.ResolveWrappedChunkAsync(new SwarmChunkBmt(), chunkStore);
+            var wrappedChunk = resolvedChunk.Chunk;
 
-                // Build response headers.
-                var currentIndexBytes = feedChunk.Index.MarshalBinary();
-                var nextIndexBytes = nextFeedIndex?.MarshalBinary();
-                var signature = feedChunk.Signature!.Value;
+            // Build response headers.
+            var currentIndexBytes = feedChunk.Index.MarshalBinary();
+            var nextIndexBytes = nextFeedIndex?.MarshalBinary();
+            var signature = feedChunk.Signature!.Value;
 
-                var response = httpContext.Response;
-                response.Headers.Append(SwarmHttpConsts.SwarmFeedIndexHeader, currentIndexBytes.ToHex());
-                if (nextIndexBytes != null)
-                    response.Headers.Append(SwarmHttpConsts.SwarmFeedIndexNextHeader, nextIndexBytes.ToHex());
-                response.Headers.Append(SwarmHttpConsts.SwarmFeedResolvedVersionHeader, resolvedChunk.Version.ToHeaderValue());
-                response.Headers.Append(SwarmHttpConsts.SwarmSocSignatureHeader, signature.ToString());
-                response.Headers.ExposeHeaders(
-                    SwarmHttpConsts.SwarmFeedIndexHeader,
-                    SwarmHttpConsts.SwarmFeedIndexNextHeader,
-                    SwarmHttpConsts.SwarmFeedResolvedVersionHeader,
-                    SwarmHttpConsts.SwarmSocSignatureHeader);
-                response.Headers.SetNoCache(); //disable cache
+            var response = httpContext.Response;
+            response.Headers.Append(SwarmHttpConsts.SwarmFeedIndexHeader, currentIndexBytes.ToHex());
+            if (nextIndexBytes != null)
+                response.Headers.Append(SwarmHttpConsts.SwarmFeedIndexNextHeader, nextIndexBytes.ToHex());
+            response.Headers.Append(SwarmHttpConsts.SwarmFeedResolvedVersionHeader, resolvedChunk.Version.ToHeaderValue());
+            response.Headers.Append(SwarmHttpConsts.SwarmSocSignatureHeader, signature.ToString());
+            response.Headers.ExposeHeaders(
+                SwarmHttpConsts.SwarmFeedIndexHeader,
+                SwarmHttpConsts.SwarmFeedIndexNextHeader,
+                SwarmHttpConsts.SwarmFeedResolvedVersionHeader,
+                SwarmHttpConsts.SwarmSocSignatureHeader);
+            response.Headers.SetNoCache(); //disable cache
 
-                // Return content.
-                //if only root, returns the wrapped chunk as it is, span and data, as bee does
-                if (onlyRootChunk)
-                    return Results.File(
-                        wrappedChunk.GetFullPayloadToByteArray(),
-                        contentType: BeehiveHttpConsts.ApplicationOctetStreamContentType);
-
-                //else return joined data, tagged with the reference of the wrapped content as bee does: the file
-                //result answers the preconditions on the entity tag. Range processing emits non-safelisted
-                //Accept-Ranges (and Content-Range on partial responses).
-                response.Headers.ExposeHeaders(HeaderNames.AcceptRanges, HeaderNames.ContentRange, HeaderNames.ETag);
-                var dataStream = ChunkDataStream.BuildNew(
-                    wrappedChunk,
-                    chunkStore,
-                    redundancyStrategy,
-                    redundancyStrategyFallback);
+            // Return content.
+            //if only root, returns the wrapped chunk as it is, span and data, as bee does
+            if (onlyRootChunk)
                 return Results.File(
-                    dataStream,
-                    BeehiveHttpConsts.ApplicationOctetStreamContentType,
-                    entityTag: dataStream.Reference.ToEntityTag(),
-                    enableRangeProcessing: true);
-            });
+                    wrappedChunk.GetFullPayloadToByteArray(),
+                    contentType: BeehiveHttpConsts.ApplicationOctetStreamContentType);
+
+            //else return joined data, tagged with the reference of the wrapped content as bee does: the file
+            //result answers the preconditions on the entity tag. Range processing emits non-safelisted
+            //Accept-Ranges (and Content-Range on partial responses).
+            response.Headers.ExposeHeaders(HeaderNames.AcceptRanges, HeaderNames.ContentRange, HeaderNames.ETag);
+            var dataStream = ChunkDataStream.BuildNew(
+                wrappedChunk,
+                chunkStore,
+                redundancyStrategy,
+                redundancyStrategyFallback);
+            return Results.File(
+                dataStream,
+                BeehiveHttpConsts.ApplicationOctetStreamContentType,
+                entityTag: dataStream.Reference.ToEntityTag(),
+                enableRangeProcessing: true);
+        }
     }
 }

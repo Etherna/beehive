@@ -26,21 +26,20 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         IPostageBatchService postageBatchService)
         : IBatchesApiHandler
     {
-        public Task<IResult> GetGlobalValidPostageBatchesAsync() =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var globalBatches = await postageBatchService.GetGlobalValidPostageBatchesAsync();
-                return Results.Json(new GlobalPostageBatchesDto(
-                        globalBatches.Select(b => new GlobalPostageBatchDto(
-                            b.PostageBatch.Id,
-                            b.PostageBatch.Amount,
-                            b.PostageBatch.BlockNumber,
-                            b.PostageBatch.Depth,
-                            PostageBatch.BucketDepth,
-                            b.PostageBatch.IsImmutable,
-                            b.PostageBatch.Ttl,
-                            b.Owner))),
-                    CommonConsts.SwarmJsonSerializerOptions);
-            });
+        public async Task<IResult> GetGlobalValidPostageBatchesAsync()
+        {
+            var globalBatches = await postageBatchService.GetGlobalValidPostageBatchesAsync();
+            return Results.Json(new GlobalPostageBatchesDto(
+                    globalBatches.Select(b => new GlobalPostageBatchDto(
+                        b.PostageBatch.Id,
+                        b.PostageBatch.Amount,
+                        b.PostageBatch.BlockNumber,
+                        b.PostageBatch.Depth,
+                        PostageBatch.BucketDepth,
+                        b.PostageBatch.IsImmutable,
+                        b.PostageBatch.Ttl,
+                        b.Owner))),
+                CommonConsts.SwarmJsonSerializerOptions);
+        }
     }
 }

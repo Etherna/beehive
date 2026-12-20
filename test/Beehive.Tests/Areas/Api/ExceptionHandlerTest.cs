@@ -110,7 +110,7 @@ namespace Etherna.Beehive.Areas.Api
                 new SwarmChunksNotFoundException([new SwarmShardReference(new SwarmReference(childHash, null), false)]));
 
             // Action.
-            var result = await ExceptionHandler.RunAsync(ApiVersion.Swarm, () => throw exception);
+            var result = ExceptionHandler.GetResult(ApiVersion.Swarm, exception);
             var (statusCode, body) = await ExecuteResultAsync(result);
 
             // Assert.
@@ -122,6 +122,7 @@ namespace Etherna.Beehive.Areas.Api
         }
 
         [Theory]
+        [InlineData(typeof(ArgumentException), StatusCodes.Status400BadRequest, LogEventLevel.Debug)]
         [InlineData(typeof(KeyNotFoundException), StatusCodes.Status404NotFound, LogEventLevel.Debug)]
         [InlineData(typeof(BeeNodeUnavailableException), StatusCodes.Status503ServiceUnavailable, LogEventLevel.Warning)]
         [InlineData(typeof(InvalidOperationException), StatusCodes.Status500InternalServerError, LogEventLevel.Error)]
@@ -131,7 +132,7 @@ namespace Etherna.Beehive.Areas.Api
             LogEventLevel expectedLevel)
         {
             // Setup.
-            //the handler writes on the static Serilog logger: capture it for this test, then restore it
+            //the log goes to the static Serilog logger: capture it for this test, then restore it
             var exception = (Exception)Activator.CreateInstance(exceptionType)!;
             var sink = new ListSink();
             var originalLogger = Log.Logger;
@@ -139,7 +140,8 @@ namespace Etherna.Beehive.Areas.Api
             try
             {
                 // Action.
-                var result = await ExceptionHandler.RunAsync(ApiVersion.Swarm, () => throw exception);
+                var result = ExceptionHandler.GetResult(ApiVersion.Swarm, exception);
+                ExceptionHandler.LogAnswered(exception, result);
                 var (statusCode, _) = await ExecuteResultAsync(result);
 
                 // Assert.
@@ -168,7 +170,8 @@ namespace Etherna.Beehive.Areas.Api
             try
             {
                 // Action.
-                var result = await ExceptionHandler.RunAsync(ApiVersion.Swarm, () => throw exception);
+                var result = ExceptionHandler.GetResult(ApiVersion.Swarm, exception);
+                ExceptionHandler.LogAnswered(exception, result);
                 var (statusCode, body) = await ExecuteResultAsync(result);
 
                 // Assert.
@@ -192,9 +195,9 @@ namespace Etherna.Beehive.Areas.Api
             const string message = "the deprecated chunk stores are not empty: migrate their chunks first";
 
             // Action.
-            var result = await ExceptionHandler.RunAsync(
+            var result = ExceptionHandler.GetResult(
                 ApiVersion.Swarm,
-                () => throw new DeprecatedChunksNotMigratedException(message));
+                new DeprecatedChunksNotMigratedException(message));
             var (statusCode, body) = await ExecuteResultAsync(result);
 
             // Assert.
@@ -210,7 +213,7 @@ namespace Etherna.Beehive.Areas.Api
             string expectedMessage)
         {
             // Action.
-            var result = await ExceptionHandler.RunAsync(ApiVersion.Swarm, () => throw exception);
+            var result = ExceptionHandler.GetResult(ApiVersion.Swarm, exception);
             var (statusCode, body) = await ExecuteResultAsync(result);
 
             // Assert.
@@ -227,7 +230,7 @@ namespace Etherna.Beehive.Areas.Api
             var exception = new SwarmChunkFormatException(SwarmHash.Zero, message);
 
             // Action.
-            var result = await ExceptionHandler.RunAsync(ApiVersion.Swarm, () => throw exception);
+            var result = ExceptionHandler.GetResult(ApiVersion.Swarm, exception);
             var (statusCode, body) = await ExecuteResultAsync(result);
 
             // Assert.
@@ -248,7 +251,7 @@ namespace Etherna.Beehive.Areas.Api
                 null);
 
             // Action.
-            var result = await ExceptionHandler.RunAsync(ApiVersion.Swarm, () => throw exception);
+            var result = ExceptionHandler.GetResult(ApiVersion.Swarm, exception);
             var (statusCode, body) = await ExecuteResultAsync(result);
 
             // Assert.
@@ -268,7 +271,7 @@ namespace Etherna.Beehive.Areas.Api
             exception.AddErrorLabel("TransientTransactionError");
 
             // Action.
-            var result = await ExceptionHandler.RunAsync(apiVersion, () => throw exception);
+            var result = ExceptionHandler.GetResult(apiVersion, exception);
             var (statusCode, body) = await ExecuteResultAsync(result);
 
             // Assert.
@@ -281,7 +284,7 @@ namespace Etherna.Beehive.Areas.Api
         }
 
         [Fact]
-        public async Task TransientWriteConflictIsLoggedAtWarning()
+        public void TransientWriteConflictIsLoggedAtWarning()
         {
             // Setup.
             var exception = BuildWriteConflictException();
@@ -292,7 +295,7 @@ namespace Etherna.Beehive.Areas.Api
             try
             {
                 // Action.
-                await ExceptionHandler.RunAsync(ApiVersion.Swarm, () => throw exception);
+                ExceptionHandler.LogAnswered(exception, ExceptionHandler.GetResult(ApiVersion.Swarm, exception));
 
                 // Assert.
                 var logEvent = Assert.Single(sink.Events);
@@ -313,7 +316,7 @@ namespace Etherna.Beehive.Areas.Api
             var exception = BuildWriteConflictException();
 
             // Action.
-            var result = await ExceptionHandler.RunAsync(ApiVersion.Swarm, () => throw exception);
+            var result = ExceptionHandler.GetResult(ApiVersion.Swarm, exception);
             var (statusCode, _) = await ExecuteResultAsync(result);
 
             // Assert.

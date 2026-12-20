@@ -112,21 +112,6 @@ namespace Etherna.Beehive.Areas.Api
         }
 
         [Fact]
-        public async Task GetPinsCheckAnswersNotFoundForACheckBeehiveDoesNotHave()
-        {
-            // Setup.
-            pinsCheckServiceMock.Setup(s => s.GetCheckAsync("unknown", It.IsAny<CancellationToken>()))
-                .ThrowsAsync(new KeyNotFoundException());
-
-            // Action.
-            var result = await handler.GetPinsCheckAsync("unknown", CancellationToken.None);
-            var (statusCode, _) = await ExecuteResultAsync(result);
-
-            // Assert.
-            Assert.Equal(StatusCodes.Status404NotFound, statusCode);
-        }
-
-        [Fact]
         public async Task GetPinsCheckAnswersTheCheckOfTheId()
         {
             // Setup.
@@ -261,15 +246,12 @@ namespace Etherna.Beehive.Areas.Api
         [Fact]
         public async Task StartPinsCheckRefusesAReferenceThatIsNotOne()
         {
-            // Action.
-            var result = await handler.StartPinsCheckAsync(
+            // Action & assert.
+            //an exception the api answers with a bad request
+            await Assert.ThrowsAsync<ArgumentException>(() => handler.StartPinsCheckAsync(
                 null,
                 new PinsCheckInput { References = ["not a reference"] },
-                CancellationToken.None);
-            var (statusCode, _) = await ExecuteResultAsync(result);
-
-            // Assert.
-            Assert.Equal(StatusCodes.Status400BadRequest, statusCode);
+                CancellationToken.None));
             pinsCheckServiceMock.Verify(s => s.StartCheckAsync(
                     It.IsAny<IEnumerable<ChunkPinState>>(),
                     It.IsAny<IEnumerable<SwarmReference>>(),

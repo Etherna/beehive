@@ -24,6 +24,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -34,6 +36,17 @@ namespace Etherna.Beehive.Areas.Api
     [Collection("Static Serilog logger")] //both classes swap Log.Logger: run them one at a time
     public class ApiExceptionMiddlewareTest
     {
+        // Test data.
+        public static TheoryData<object, string> ApiBodyShapeTests => new()
+        {
+            //the message as a json string, the body of the etherna services
+            { new BeehiveApiMarker(), "\"Not found\"" },
+
+            //bee's status
+            { new SwarmApiMarker(), """{"code":404,"message":"Not found"}""" },
+            { new SwarmV1ApiMarker(), """{"code":404,"message":"Not found"}""" }
+        };
+
         // Tests.
 
         [Fact]
@@ -70,32 +83,86 @@ namespace Etherna.Beehive.Areas.Api
         }
 
         [Fact]
-        public async Task AnswersTheBeehiveApiInItsOwnBodyShape()
+        public async Task AnswersACancellationOfARequestItsClientWaitsFor()
         {
             // Setup.
-            var context = NewContext(new BeehiveApiMarker());
+            //a call to a node that was cancelled, with the client still there: a node failure, not a client gone
+            var context = NewContext(new SwarmApiMarker());
+            var middleware = new ApiExceptionMiddleware(_ => throw new TaskCanceledException());
+
+            // Action.
+            await middleware.InvokeAsync(context);
+
+            // Assert.
+            Assert.Equal(StatusCodes.Status503ServiceUnavailable, context.Response.StatusCode);
+            Assert.NotEmpty(ReadBody(context));
+        }
+
+        [Fact]
+        public async Task AnswersAFailureOfARequestItsClientAbandoned()
+        {
+            // Setup.
+            //the client went away while the endpoint searched a chunk nobody has: the failure isn't the client's leaving
+            var context = NewContext(new SwarmApiMarker());
+            context.Features.Set<IHttpRequestLifetimeFeature>(
+                new RecordingLifetimeFeature { RequestAborted = new CancellationToken(canceled: true) });
+            var exception = new KeyNotFoundException();
+            var middleware = new ApiExceptionMiddleware(_ => throw exception);
+            var sink = new ListSink();
+            var originalLogger = Log.Logger;
+            Log.Logger = new LoggerConfiguration().MinimumLevel.Verbose().WriteTo.Sink(sink).CreateLogger();
+            try
+            {
+                // Action.
+                await middleware.InvokeAsync(context);
+
+                // Assert.
+                //escaping the middleware, it would be an error of the host
+                Assert.Equal(StatusCodes.Status404NotFound, context.Response.StatusCode);
+                var logEvent = Assert.Single(sink.Events);
+                Assert.Equal(LogEventLevel.Debug, logEvent.Level);
+                Assert.Same(exception, logEvent.Exception);
+            }
+            finally
+            {
+                Log.Logger = originalLogger;
+            }
+        }
+
+        [Theory, MemberData(nameof(ApiBodyShapeTests))]
+        public async Task AnswersEachApiInItsOwnBodyShape(object apiMarker, string expectedBody)
+        {
+            // Setup.
+            var context = NewContext(apiMarker);
             var middleware = new ApiExceptionMiddleware(_ => throw new KeyNotFoundException());
 
             // Action.
             await middleware.InvokeAsync(context);
 
             // Assert.
-            //the message as a json string, the body of the etherna services
             Assert.Equal(StatusCodes.Status404NotFound, context.Response.StatusCode);
-            Assert.Equal("Not found", JsonElement.Parse(ReadBody(context)).GetString());
+            Assert.Equal(expectedBody, Encoding.UTF8.GetString(ReadBody(context)));
         }
 
         [Fact]
         public async Task AnswersTheMappedResultWhenTheResponseHasNotStarted()
         {
             // Setup.
-            //the result of the endpoint set its status and headers, then failed before writing: a chunk missing at the first read of the body
+            //the content of a feed: the handler set the headers of the feed, then the result its status and the headers of
+            //the content, and it failed before writing: a chunk missing at the first read of the body
             var context = NewContext(new SwarmApiMarker());
             var exception = NewChunksNotFoundException();
             var middleware = new ApiExceptionMiddleware(ctx =>
             {
-                ctx.Response.StatusCode = StatusCodes.Status200OK;
+                ctx.Response.Headers[SwarmHttpConsts.SwarmFeedIndexHeader] = "0000000000000000";
+                ctx.Response.Headers.CacheControl = "no-store";
+                ctx.Response.StatusCode = StatusCodes.Status206PartialContent;
+                ctx.Response.ContentLength = 10;
                 ctx.Response.Headers.AcceptRanges = "bytes";
+                ctx.Response.Headers.ContentDisposition = "inline; filename=index.html";
+                ctx.Response.Headers.ContentRange = "bytes 0-9/100";
+                ctx.Response.Headers.ETag = "\"abc\"";
+                ctx.Response.Headers.LastModified = "Sat, 19 Dec 2026 10:00:00 GMT";
                 throw exception;
             });
             var sink = new ListSink();
@@ -108,12 +175,50 @@ namespace Etherna.Beehive.Areas.Api
 
                 // Assert.
                 Assert.Equal(StatusCodes.Status404NotFound, context.Response.StatusCode);
-                Assert.DoesNotContain(HeaderNames.AcceptRanges, context.Response.Headers.Keys); //the replaced response left nothing
+                //of the replaced response stay the headers of the feed, and none of its content
+                Assert.Equal(
+                    [HeaderNames.CacheControl, HeaderNames.ContentType, SwarmHttpConsts.SwarmFeedIndexHeader],
+                    context.Response.Headers.Keys.Order(StringComparer.OrdinalIgnoreCase));
+                Assert.StartsWith("application/json", context.Response.ContentType, StringComparison.Ordinal);
                 var body = JsonElement.Parse(ReadBody(context));
                 Assert.Equal(404, body.GetProperty("code").GetInt32());
                 Assert.Equal(exception.Message, body.GetProperty("message").GetString());
                 var logEvent = Assert.Single(sink.Events);
                 Assert.Equal(LogEventLevel.Debug, logEvent.Level); //as a 404 answered by the handler
+                Assert.Same(exception, logEvent.Exception);
+            }
+            finally
+            {
+                Log.Logger = originalLogger;
+            }
+        }
+
+        [Theory]
+        [InlineData(typeof(IOException))] //a body broken off, as a connection reset
+        [InlineData(typeof(OperationCanceledException))]
+        [InlineData(typeof(TaskCanceledException))]
+        public async Task EndsARequestItsClientAbandonedWithNoAnswer(Type exceptionType)
+        {
+            // Setup.
+            //the client went away, and the read the endpoint was waiting for ended with it
+            var context = NewContext(new SwarmApiMarker());
+            context.Features.Set<IHttpRequestLifetimeFeature>(
+                new RecordingLifetimeFeature { RequestAborted = new CancellationToken(canceled: true) });
+            var exception = (Exception)Activator.CreateInstance(exceptionType)!;
+            var middleware = new ApiExceptionMiddleware(_ => throw exception);
+            var sink = new ListSink();
+            var originalLogger = Log.Logger;
+            Log.Logger = new LoggerConfiguration().MinimumLevel.Verbose().WriteTo.Sink(sink).CreateLogger();
+            try
+            {
+                // Action.
+                await middleware.InvokeAsync(context);
+
+                // Assert.
+                Assert.Equal(StatusCodes.Status499ClientClosedRequest, context.Response.StatusCode); //for the metrics
+                Assert.Empty(ReadBody(context));
+                var logEvent = Assert.Single(sink.Events);
+                Assert.Equal(LogEventLevel.Debug, logEvent.Level);
                 Assert.Same(exception, logEvent.Exception);
             }
             finally
@@ -135,32 +240,6 @@ namespace Etherna.Beehive.Areas.Api
             Assert.Same(exception, await Assert.ThrowsAsync<InvalidOperationException>(() => middleware.InvokeAsync(context)));
             Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
             Assert.Empty(ReadBody(context));
-        }
-
-        [Fact]
-        public async Task PassesTheExceptionThroughWhenTheClientIsGone()
-        {
-            // Setup.
-            //the client went away and the read it was waiting for was cancelled: nothing to answer, nothing to log
-            var context = NewContext(new SwarmApiMarker());
-            var lifetime = new RecordingLifetimeFeature { RequestAborted = new CancellationToken(canceled: true) };
-            context.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
-            var exception = new OperationCanceledException();
-            var middleware = new ApiExceptionMiddleware(_ => throw exception);
-            var sink = new ListSink();
-            var originalLogger = Log.Logger;
-            Log.Logger = new LoggerConfiguration().MinimumLevel.Verbose().WriteTo.Sink(sink).CreateLogger();
-            try
-            {
-                // Action & assert.
-                Assert.Same(exception, await Assert.ThrowsAsync<OperationCanceledException>(() => middleware.InvokeAsync(context)));
-                Assert.False(lifetime.Aborted);
-                Assert.Empty(sink.Events);
-            }
-            finally
-            {
-                Log.Logger = originalLogger;
-            }
         }
 
         // Helpers.

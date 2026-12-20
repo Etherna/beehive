@@ -188,17 +188,13 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                 .ThrowsAsync(new DeprecatedChunksNotMigratedException(
                     "the deprecated chunk stores are not empty: migrate their chunks first"));
             AddPin(Reference);
-            var httpContext = NewHttpContext();
 
-            // Action.
-            var result = await handler.CheckPinsAsync(ofAReference ? Reference : (SwarmReference?)null, false, httpContext);
-            var (statusCode, _, body) = await ExecuteResultAsync(result, httpContext);
-
-            // Assert.
-            Assert.Equal(StatusCodes.Status409Conflict, statusCode);
-            Assert.Equal(
-                """{"code":409,"message":"the deprecated chunk stores are not empty: migrate their chunks first"}""",
-                body);
+            // Action & assert.
+            //refused by the handler, before a result starts streaming the lines
+            await Assert.ThrowsAsync<DeprecatedChunksNotMigratedException>(() => handler.CheckPinsAsync(
+                ofAReference ? Reference : (SwarmReference?)null,
+                false,
+                NewHttpContext()));
             pinIntegrityServiceMock.Verify(s => s.CheckPinsAsync(It.IsAny<SwarmReference>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
         }
 
@@ -402,7 +398,7 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         }
 
         [Fact]
-        public async Task CreatePinBeeRemovesAPinItsPinningLeavesNotSucceededAndAnswersNotFound()
+        public async Task CreatePinBeeRemovesAPinItsPinningLeavesNotSucceededAndThrowsNotFound()
         {
             // Setup.
             //the pinning ends with a chunk missing: bee has no pin of a content it doesn't hold in full
@@ -415,12 +411,8 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                     return false;
                 });
 
-            // Action.
-            var result = await handler.CreatePinBeeAsync(Reference);
-            var (statusCode, _, _) = await ExecuteResultAsync(result);
-
-            // Assert.
-            Assert.Equal(StatusCodes.Status404NotFound, statusCode);
+            // Action & assert.
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => handler.CreatePinBeeAsync(Reference));
             pinServiceMock.Verify(s => s.TryDeletePinAsync(Reference), Times.Once);
         }
 
