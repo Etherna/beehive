@@ -29,6 +29,14 @@ namespace Etherna.Beehive.Configs
         public const string NodesAdminPath = "/admin/nodes";
         public const string PinsAdminPath = "/admin/pins";
         public const string ScalarPath = "/scalar";
+
+        /// <summary>
+        /// The version of the Swarm api the Swarm surface implements, answered as <c>apiVersion</c> by <c>/health</c>
+        /// and <c>/readiness</c>: the version of bee's <c>openapi/Swarm.yaml</c> at the bee release the SwarmSdk
+        /// client is generated from, bee 2.8.3. A plain semver as bee's, with no prefix: a client compares its major
+        /// with the one it supports
+        /// </summary>
+        public const string SwarmApiVersion = "8.2.1";
         
         // Fields.
         public static readonly JsonSerializerOptions BeehiveV04JsonSerializerOptions = new()
@@ -48,6 +56,14 @@ namespace Etherna.Beehive.Configs
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             TypeInfoResolver = new DefaultJsonTypeInfoResolver()
         };
+
+        /// <summary>
+        /// The version of beehive, answered as <c>version</c> by <c>/health</c> and <c>/readiness</c>: the semver of
+        /// the release in three parts, after the <c>beehive-</c> prefix that tells a beehive from a bee node
+        /// </summary>
+        public static readonly string BeehiveVersion =
+            $"beehive-{typeof(CommonConsts).Assembly.GetName().Version!.ToString(3)}";
+
         public static readonly JsonSerializerOptions SwarmJsonSerializerOptions = new()
         {
             Converters =

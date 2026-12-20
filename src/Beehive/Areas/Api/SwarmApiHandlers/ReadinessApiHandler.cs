@@ -14,19 +14,62 @@
 
 using Etherna.Beehive.Areas.Api.DtoModels;
 using Etherna.Beehive.Configs;
+using Etherna.Beehive.Persistence;
+using Etherna.Beehive.Services.Extensions;
+using Etherna.Beehive.Services.Utilities;
+using Etherna.MongoDB.Bson;
+using Etherna.MongoDB.Driver;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using System;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
 {
-    public sealed class ReadinessApiHandler : IReadinessApiHandler
+    public sealed class ReadinessApiHandler(
+        IBeeNodeLiveManager beeNodeLiveManager,
+        IBeehiveDbContext dbContext,
+        ILogger<ReadinessApiHandler> logger)
+        : IReadinessApiHandler
     {
-        public Task<IResult> GetReadinessStatus() =>
-            Task.FromResult(Results.Json(
+        // Consts.
+        /* The time the db has to answer the ping. Below the 5 seconds the SwarmSdk client gives a node to answer its
+         * readiness, so that a db not answering reads as not ready, instead of as a call that timed out. */
+        private static readonly TimeSpan DbPingTimeout = TimeSpan.FromSeconds(2);
+
+        // Methods.
+        public async Task<IResult> GetReadinessStatusAsync()
+        {
+            // Beehive serves with at least a node alive, as the last heartbeat left them, with no migration holding
+            // the db in this instance, when Scrinium refuses the requests on it, and with the db answering.
+            var isReady = beeNodeLiveManager.HealthyNodes.Any() &&
+                          !dbContext.Engine.IsExclusiveWriteEnabled;
+            if (isReady)
+            {
+                try
+                {
+                    using var timeoutSource = new CancellationTokenSource(DbPingTimeout);
+                    await dbContext.Engine.Database.RunCommandAsync(
+                        new BsonDocumentCommand<BsonDocument>(new BsonDocument("ping", 1)),
+                        cancellationToken: timeoutSource.Token);
+                }
+                catch (Exception e) when (e is MongoException or OperationCanceledException or TimeoutException)
+                {
+                    logger.ReadinessDbPingFailed(e);
+                    isReady = false;
+                }
+            }
+
+            // Bee answers a node not ready with 400 and this same body, not with its error body.
+            return Results.Json(
                 new ReadinessDto(
-                    "ready",
-                    typeof(ReadinessApiHandler).Assembly.GetName().Version?.ToString() ?? "0.0.0",
-                    "beehive-0.0.0"),
-                CommonConsts.SwarmJsonSerializerOptions));
+                    isReady ? "ready" : "notReady",
+                    CommonConsts.BeehiveVersion,
+                    CommonConsts.SwarmApiVersion),
+                CommonConsts.SwarmJsonSerializerOptions,
+                statusCode: isReady ? StatusCodes.Status200OK : StatusCodes.Status400BadRequest);
+        }
     }
 }

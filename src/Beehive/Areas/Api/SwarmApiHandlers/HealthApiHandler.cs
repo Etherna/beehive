@@ -24,9 +24,9 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         public Task<IResult> GetHealthStatus() =>
             Task.FromResult(Results.Json(
                 new HealthDto(
-                    "ok",
-                    typeof(HealthApiHandler).Assembly.GetName().Version?.ToString() ?? "0.0.0",
-                    "beehive-0.0.0"),
+                    "ok", //a beehive that answers is alive
+                    CommonConsts.BeehiveVersion,
+                    CommonConsts.SwarmApiVersion),
                 CommonConsts.SwarmJsonSerializerOptions));
     }
 }
