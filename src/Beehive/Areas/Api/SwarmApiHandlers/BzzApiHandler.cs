@@ -54,133 +54,132 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         : IBzzApiHandler
     {
         [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The chunk store is disposed with the response, which streams through it")]
-        public Task<IResult> DownloadBzzAsync(
+        public async Task<IResult> DownloadBzzAsync(
             string address,
             RedundancyLevel redundancyLevel,
             RedundancyStrategy redundancyStrategy,
-            bool redundancyStrategyFallback) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var httpContext = httpContextAccessor.HttpContext!;
+            bool redundancyStrategyFallback)
+        {
+            var httpContext = httpContextAccessor.HttpContext!;
 
-                // Normalize address and redirect to it:
-                // - append '/' if address is only a hash, and a final slash is missing
-                var swarmAddress = SwarmAddress.FromString(address);
-                if (swarmAddress.ToString() != address)
-                    return NewPermanentRedirectResult(swarmAddress, httpContext.Request.QueryString);
+            // Normalize address and redirect to it:
+            // - append '/' if address is only a hash, and a final slash is missing
+            var swarmAddress = SwarmAddress.FromString(address);
+            if (swarmAddress.ToString() != address)
+                return NewPermanentRedirectResult(swarmAddress, httpContext.Request.QueryString);
 
-                // Decode manifest. The store lives as long as the response: the data stream of the content reads the
-                // chunks through it, and the store saves the ones read from the nodes, while the body is written.
-                var chunkStore = new BeehiveChunkStore(beeNodeLiveManager, dbContext, logger, serializerModifierAccessor);
-                httpContext.Response.RegisterForDisposeAsync(chunkStore);
+            // Decode manifest. The store lives as long as the response: the data stream of the content reads the
+            // chunks through it, and the store saves the ones read from the nodes, while the body is written.
+            var chunkStore = new BeehiveChunkStore(beeNodeLiveManager, dbContext, logger, serializerModifierAccessor);
+            httpContext.Response.RegisterForDisposeAsync(chunkStore);
 #pragma warning disable CA1849
-                var manifest = ReferencedMantarayManifest.BuildNew(
-                    swarmAddress.Reference,
+            var manifest = ReferencedMantarayManifest.BuildNew(
+                swarmAddress.Reference,
+                chunkStore,
+                redundancyLevel,
+                redundancyStrategy,
+                redundancyStrategyFallback);
+#pragma warning restore CA1849
+
+            // Try to dereference feed manifest first.
+            var feedManifest = await feedService.TryDecodeFeedManifestAsync(manifest);
+            if (feedManifest != null)
+            {
+                //dereference feed
+                var feedChunk = await feedManifest.TryFindFeedChunkAtAsync(
+                    DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                    null,
+                    chunkStore,
+                    new Hasher());
+                if (feedChunk == null)
+                    throw new KeyNotFoundException("Can't find feed updates");
+
+                var resolvedChunk = await feedChunk.ResolveWrappedChunkAsync(new SwarmChunkBmt(), chunkStore);
+                var wrappedChunk = resolvedChunk.Chunk;
+                swarmAddress = new SwarmAddress(wrappedChunk.Hash, swarmAddress.Path);
+#pragma warning disable CA1849
+                manifest = ReferencedMantarayManifest.BuildNew(
+                    wrappedChunk,
+                    wrappedChunk.Hash,
                     chunkStore,
                     redundancyLevel,
                     redundancyStrategy,
                     redundancyStrategyFallback);
 #pragma warning restore CA1849
 
-                // Try to dereference feed manifest first.
-                var feedManifest = await feedService.TryDecodeFeedManifestAsync(manifest);
-                if (feedManifest != null)
+                //report feed index and resolved version headers
+                var feedIndex = feedChunk.Index;
+                var binaryFeedIndex = feedIndex.MarshalBinary();
+                httpContext.Response.Headers[SwarmHttpConsts.SwarmFeedIndexHeader] = binaryFeedIndex.ToArray().ToHex();
+                httpContext.Response.Headers[SwarmHttpConsts.SwarmFeedResolvedVersionHeader] = resolvedChunk.Version.ToHeaderValue();
+                httpContext.Response.Headers.ExposeHeaders(
+                    SwarmHttpConsts.SwarmFeedIndexHeader,
+                    SwarmHttpConsts.SwarmFeedResolvedVersionHeader);
+
+                //report no cache headers
+                httpContext.Response.Headers.SetNoCache();
+            }
+
+            // Serve content or redirect if required.
+            try
+            {
+                // Get content chunk reference with metadata.
+                var resourceInfo = await manifest.GetResourceInfoAsync(
+                    swarmAddress.Path,
+                    ManifestPathResolver.BrowserResolver);
+
+                // Read metadata.
+                if (!resourceInfo.Result.Metadata.TryGetValue(ManifestEntry.ContentTypeKey, out var mimeType))
+                    mimeType = FileContentTypeProvider.DefaultContentType;
+                if (!resourceInfo.Result.Metadata.TryGetValue(ManifestEntry.FilenameKey, out var filename))
+                    filename = resourceInfo.Result.Reference.ToString();
+
+                // Set custom headers.
+                var contentDisposition = new ContentDisposition
                 {
-                    //dereference feed
-                    var feedChunk = await feedManifest.TryFindFeedChunkAtAsync(
-                        DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                        null,
-                        chunkStore,
-                        new Hasher());
-                    if (feedChunk == null)
-                        throw new KeyNotFoundException("Can't find feed updates");
+                    FileName = filename,
+                    Inline = true
+                };
+                httpContext.Response.Headers.ContentDisposition = contentDisposition.ToString();
+                httpContext.Response.Headers.ExposeHeaders(HeaderNames.ContentDisposition);
 
-                    var resolvedChunk = await feedChunk.ResolveWrappedChunkAsync(new SwarmChunkBmt(), chunkStore);
-                    var wrappedChunk = resolvedChunk.Chunk;
-                    swarmAddress = new SwarmAddress(wrappedChunk.Hash, swarmAddress.Path);
-#pragma warning disable CA1849
-                    manifest = ReferencedMantarayManifest.BuildNew(
-                        wrappedChunk,
-                        wrappedChunk.Hash,
-                        chunkStore,
-                        redundancyLevel,
-                        redundancyStrategy,
-                        redundancyStrategyFallback);
-#pragma warning restore CA1849
+                // Return content. A HEAD takes this path too: the file result writes no body on HEAD, and answers
+                // the headers, the preconditions and the ranges of the GET.
+                var dataStream = await ChunkDataStream.BuildNewAsync(
+                    resourceInfo.Result.Reference,
+                    chunkStore,
+                    redundancyLevel,
+                    redundancyStrategy,
+                    redundancyStrategyFallback);
 
-                    //report feed index and resolved version headers
-                    var feedIndex = feedChunk.Index;
-                    var binaryFeedIndex = feedIndex.MarshalBinary();
-                    httpContext.Response.Headers[SwarmHttpConsts.SwarmFeedIndexHeader] = binaryFeedIndex.ToArray().ToHex();
-                    httpContext.Response.Headers[SwarmHttpConsts.SwarmFeedResolvedVersionHeader] = resolvedChunk.Version.ToHeaderValue();
-                    httpContext.Response.Headers.ExposeHeaders(
-                        SwarmHttpConsts.SwarmFeedIndexHeader,
-                        SwarmHttpConsts.SwarmFeedResolvedVersionHeader);
-
-                    //report no cache headers
-                    httpContext.Response.Headers.SetNoCache();
+                //the error document answers not found, where neither the preconditions nor the ranges apply
+                if (resourceInfo.IsFromErrorDoc)
+                {
+                    httpContext.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return Results.File(dataStream, contentType: mimeType);
                 }
 
-                // Serve content or redirect if required.
-                try
-                {
-                    // Get content chunk reference with metadata.
-                    var resourceInfo = await manifest.GetResourceInfoAsync(
-                        swarmAddress.Path,
-                        ManifestPathResolver.BrowserResolver);
+                //the file result answers the preconditions on the entity tag. Range processing emits non-safelisted
+                //Accept-Ranges (and Content-Range on partial responses).
+                httpContext.Response.Headers.ExposeHeaders(
+                    HeaderNames.AcceptRanges,
+                    HeaderNames.ContentRange,
+                    HeaderNames.ETag);
+                return Results.File(
+                    dataStream,
+                    contentType: mimeType,
+                    entityTag: dataStream.Reference.ToEntityTag(),
+                    enableRangeProcessing: true);
+            }
+            catch (ManifestExplicitRedirectException e)
+            {
+                // Permanent redirect.
+                var redirectAddress = new SwarmAddress(swarmAddress.Reference, e.RedirectToPath);
+                return NewPermanentRedirectResult(redirectAddress, httpContext.Request.QueryString);
+            }
+        }
 
-                    // Read metadata.
-                    if (!resourceInfo.Result.Metadata.TryGetValue(ManifestEntry.ContentTypeKey, out var mimeType))
-                        mimeType = FileContentTypeProvider.DefaultContentType;
-                    if (!resourceInfo.Result.Metadata.TryGetValue(ManifestEntry.FilenameKey, out var filename))
-                        filename = resourceInfo.Result.Reference.ToString();
-
-                    // Set custom headers.
-                    var contentDisposition = new ContentDisposition
-                    {
-                        FileName = filename,
-                        Inline = true
-                    };
-                    httpContext.Response.Headers.ContentDisposition = contentDisposition.ToString();
-                    httpContext.Response.Headers.ExposeHeaders(HeaderNames.ContentDisposition);
-
-                    // Return content. A HEAD takes this path too: the file result writes no body on HEAD, and answers
-                    // the headers, the preconditions and the ranges of the GET.
-                    var dataStream = await ChunkDataStream.BuildNewAsync(
-                        resourceInfo.Result.Reference,
-                        chunkStore,
-                        redundancyLevel,
-                        redundancyStrategy,
-                        redundancyStrategyFallback);
-
-                    //the error document answers not found, where neither the preconditions nor the ranges apply
-                    if (resourceInfo.IsFromErrorDoc)
-                    {
-                        httpContext.Response.StatusCode = StatusCodes.Status404NotFound;
-                        return Results.File(dataStream, contentType: mimeType);
-                    }
-
-                    //the file result answers the preconditions on the entity tag. Range processing emits non-safelisted
-                    //Accept-Ranges (and Content-Range on partial responses).
-                    httpContext.Response.Headers.ExposeHeaders(
-                        HeaderNames.AcceptRanges,
-                        HeaderNames.ContentRange,
-                        HeaderNames.ETag);
-                    return Results.File(
-                        dataStream,
-                        contentType: mimeType,
-                        entityTag: dataStream.Reference.ToEntityTag(),
-                        enableRangeProcessing: true);
-                }
-                catch (ManifestExplicitRedirectException e)
-                {
-                    // Permanent redirect.
-                    var redirectAddress = new SwarmAddress(swarmAddress.Reference, e.RedirectToPath);
-                    return NewPermanentRedirectResult(redirectAddress, httpContext.Request.QueryString);
-                }
-            });
-
-        public Task<IResult> UploadBzzAsync(
+        public async Task<IResult> UploadBzzAsync(
             string? name,
             PostageBatchId batchId,
             ushort compactLevel,
@@ -190,120 +189,119 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             string contentType,
             bool isDirectory,
             string? indexDocument,
-            string? errorDocument) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var request = httpContextAccessor.HttpContext!.Request;
-                
-                var reference = await dataService.UploadAsync(
-                    batchId,
-                    null,
-                    compactLevel > 0,
-                    pinContent,
-                    async (chunkStore, postageStamper, cancellationToken) =>
+            string? errorDocument)
+        {
+            var request = httpContextAccessor.HttpContext!.Request;
+            
+            var reference = await dataService.UploadAsync(
+                batchId,
+                null,
+                compactLevel > 0,
+                pinContent,
+                async (chunkStore, postageStamper, cancellationToken) =>
+                {
+                    //upload directory
+                    if (isDirectory || contentType == BeehiveHttpConsts.MultiPartFormDataContentType)
                     {
-                        //upload directory
-                        if (isDirectory || contentType == BeehiveHttpConsts.MultiPartFormDataContentType)
+                        var tempDirectory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+                        try
                         {
-                            var tempDirectory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
-                            try
+                            // Extract files in temp directory.
+                            Directory.CreateDirectory(tempDirectory);
+                            switch (contentType)
                             {
-                                // Extract files in temp directory.
-                                Directory.CreateDirectory(tempDirectory);
-                                switch (contentType)
-                                {
-                                    case BeehiveHttpConsts.MultiPartFormDataContentType:
-                                        foreach (var file in request.Form.Files)
+                                case BeehiveHttpConsts.MultiPartFormDataContentType:
+                                    foreach (var file in request.Form.Files)
+                                    {
+                                        // Combine tempDirectory with file path to respect directory structure.
+                                        var filePath = Path.Combine(tempDirectory, file.FileName);
+
+                                        // Ensure directory structure exists.
+                                        var parentDirPath = Path.GetDirectoryName(filePath);
+                                        if (!string.IsNullOrEmpty(parentDirPath))
+                                            Directory.CreateDirectory(parentDirPath);
+
+                                        // Save file content to the determined path.
+                                        await using var fileStream = new FileStream(filePath, FileMode.Create,
+                                            FileAccess.Write);
+                                        await file.CopyToAsync(fileStream, cancellationToken);
+                                    }
+
+                                    break;
+
+                                case BeehiveHttpConsts.ApplicationTarContentType:
+                                    await using (var tarInput = new TarInputStream(request.Body, Encoding.UTF8))
+                                    {
+                                        while (await tarInput.GetNextEntryAsync(cancellationToken) is
+                                               { } entry)
                                         {
-                                            // Combine tempDirectory with file path to respect directory structure.
-                                            var filePath = Path.Combine(tempDirectory, file.FileName);
+                                            var outputPath = Path.Combine(tempDirectory, entry.Name);
+                                            var parentDir = Path.GetDirectoryName(outputPath);
+                                            if (parentDir != null && !Directory.Exists(parentDir))
+                                                Directory.CreateDirectory(parentDir);
 
-                                            // Ensure directory structure exists.
-                                            var parentDirPath = Path.GetDirectoryName(filePath);
-                                            if (!string.IsNullOrEmpty(parentDirPath))
-                                                Directory.CreateDirectory(parentDirPath);
-
-                                            // Save file content to the determined path.
-                                            await using var fileStream = new FileStream(filePath, FileMode.Create,
-                                                FileAccess.Write);
-                                            await file.CopyToAsync(fileStream, cancellationToken);
-                                        }
-
-                                        break;
-
-                                    case BeehiveHttpConsts.ApplicationTarContentType:
-                                        await using (var tarInput = new TarInputStream(request.Body, Encoding.UTF8))
-                                        {
-                                            while (await tarInput.GetNextEntryAsync(cancellationToken) is
-                                                   { } entry)
+                                            if (!entry.IsDirectory)
                                             {
-                                                var outputPath = Path.Combine(tempDirectory, entry.Name);
-                                                var parentDir = Path.GetDirectoryName(outputPath);
-                                                if (parentDir != null && !Directory.Exists(parentDir))
-                                                    Directory.CreateDirectory(parentDir);
-
-                                                if (!entry.IsDirectory)
-                                                {
-                                                    await using var outputStream = File.Create(outputPath);
-                                                    await tarInput.CopyEntryContentsAsync(outputStream,
-                                                        cancellationToken);
-                                                }
+                                                await using var outputStream = File.Create(outputPath);
+                                                await tarInput.CopyEntryContentsAsync(outputStream,
+                                                    cancellationToken);
                                             }
                                         }
+                                    }
 
-                                        break;
+                                    break;
 
-                                    default:
-                                        throw new ArgumentException(
-                                            "Invalid content-type for directory upload",
-                                            nameof(contentType));
-                                }
-
-                                // Upload directory.
-                                return (await beeNetChunkService.UploadDirectoryAsync(
-                                    tempDirectory,
-                                    new Hasher(),
-                                    indexDocument,
-                                    errorDocument,
-                                    compactLevel,
-                                    encrypt,
-                                    redundancyLevel,
-                                    postageStamper,
-                                    null,
-                                    chunkStore,
-                                    cancellationToken)).Reference;
+                                default:
+                                    throw new ArgumentException(
+                                        "Invalid content-type for directory upload",
+                                        nameof(contentType));
                             }
-                            finally
-                            {
-                                Directory.Delete(tempDirectory, true);
-                            }
+
+                            // Upload directory.
+                            return (await beeNetChunkService.UploadDirectoryAsync(
+                                tempDirectory,
+                                new Hasher(),
+                                indexDocument,
+                                errorDocument,
+                                compactLevel,
+                                encrypt,
+                                redundancyLevel,
+                                postageStamper,
+                                null,
+                                chunkStore,
+                                cancellationToken)).Reference;
                         }
+                        finally
+                        {
+                            Directory.Delete(tempDirectory, true);
+                        }
+                    }
 
-                        //upload file
-                        return (await beeNetChunkService.UploadSingleFileAsync(
-                            request.Body,
-                            contentType,
-                            name,
-                            new Hasher(),
-                            compactLevel,
-                            encrypt,
-                            redundancyLevel,
-                            postageStamper,
-                            null,
-                            chunkStore,
-                            cancellationToken)).Reference;
-                    });
+                    //upload file
+                    return (await beeNetChunkService.UploadSingleFileAsync(
+                        request.Body,
+                        contentType,
+                        name,
+                        new Hasher(),
+                        compactLevel,
+                        encrypt,
+                        redundancyLevel,
+                        postageStamper,
+                        null,
+                        chunkStore,
+                        cancellationToken)).Reference;
+                });
 
-                //tag the response with the reference of the content, as bee does
-                var responseHeaders = request.HttpContext.Response.Headers;
-                responseHeaders.ETag = reference.ToEntityTag().ToString();
-                responseHeaders.ExposeHeaders(HeaderNames.ETag);
+            //tag the response with the reference of the content, as bee does
+            var responseHeaders = request.HttpContext.Response.Headers;
+            responseHeaders.ETag = reference.ToEntityTag().ToString();
+            responseHeaders.ExposeHeaders(HeaderNames.ETag);
 
-                return Results.Json(
-                    new ChunkReferenceDto(reference),
-                    CommonConsts.SwarmJsonSerializerOptions,
-                    statusCode: StatusCodes.Status201Created);
-            });
+            return Results.Json(
+                new ChunkReferenceDto(reference),
+                CommonConsts.SwarmJsonSerializerOptions,
+                statusCode: StatusCodes.Status201Created);
+        }
 
         // Helpers.
         private static IResult NewPermanentRedirectResult(SwarmAddress address, QueryString queryString) =>

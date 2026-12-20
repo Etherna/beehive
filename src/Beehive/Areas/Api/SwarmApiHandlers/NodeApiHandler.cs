@@ -22,12 +22,11 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
     public sealed class NodeApiHandler : INodeApiHandler
     {
         public Task<IResult> GetNodeStatus() =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, () =>
-                Task.FromResult(Results.Json(
-                    new NodeDto(
-                        "full",
-                        true,
-                        true),
-                    CommonConsts.SwarmJsonSerializerOptions)));
+            Task.FromResult(Results.Json(
+                new NodeDto(
+                    "full",
+                    true,
+                    true),
+                CommonConsts.SwarmJsonSerializerOptions));
     }
 }

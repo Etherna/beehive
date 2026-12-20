@@ -25,20 +25,19 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         IBeeNodeLiveManager beeNodeLiveManager)
         : IChainstateApiHandler
     {
-        public Task<IResult> GetChainstate() =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, () =>
-            {
-                var chainstate = beeNodeLiveManager.ChainState;
-                if (chainstate is null)
-                    throw new KeyNotFoundException();
-                return Task.FromResult(Results.Json(
-                    new ChainStateDto(
-                        chainstate.Block,
-                        chainstate.ChainTip,
-                        chainstate.TotalAmount,
-                        chainstate.CurrentPrice,
-                        chainstate.TimeStamp),
-                    CommonConsts.SwarmJsonSerializerOptions));
-            });
+        public Task<IResult> GetChainstate()
+        {
+            var chainstate = beeNodeLiveManager.ChainState;
+            if (chainstate is null)
+                throw new KeyNotFoundException();
+            return Task.FromResult(Results.Json(
+                new ChainStateDto(
+                    chainstate.Block,
+                    chainstate.ChainTip,
+                    chainstate.TotalAmount,
+                    chainstate.CurrentPrice,
+                    chainstate.TimeStamp),
+                CommonConsts.SwarmJsonSerializerOptions));
+        }
     }
 }

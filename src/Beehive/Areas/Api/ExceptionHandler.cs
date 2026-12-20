@@ -22,16 +22,13 @@ using Serilog;
 using Serilog.Events;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
-using System.Threading.Tasks;
 
 namespace Etherna.Beehive.Areas.Api
 {
     /// <summary>
     /// The answer of the api to an exception: the status by the exception, the body by the api version, the log by
-    /// the status. <see cref="RunAsync"/> answers what a handler throws; <see cref="ApiExceptionMiddleware"/> what
-    /// a result throws while it executes, after the handler returned
+    /// the status. <see cref="ApiExceptionMiddleware"/> gives it for every exception escaping an api endpoint
     /// </summary>
     public static class ExceptionHandler
     {
@@ -118,6 +115,12 @@ namespace Etherna.Beehive.Areas.Api
         }
 
         /// <summary>
+        /// Log the end of a request its client abandoned: nothing failed
+        /// </summary>
+        public static void LogAbandoned(Exception exception, PathString path) =>
+            Log.Debug(exception, "API request of {Path} abandoned by its client", path);
+
+        /// <summary>
         /// Log an exception the response can't answer any more, having started: the client got a body cut short,
         /// a warning at least whatever status would have been answered
         /// </summary>
@@ -141,23 +144,6 @@ namespace Etherna.Beehive.Areas.Api
         {
             var statusCode = GetStatusCode(result);
             Log.Write(GetLogEventLevel(statusCode), exception, "API exception answered with status {StatusCode}", statusCode);
-        }
-
-        [SuppressMessage("Design", "CA1031:Do not catch general exception types")]
-        public static async Task<IResult> RunAsync(ApiVersion apiVersion, Func<Task<IResult>> action)
-        {
-            ArgumentNullException.ThrowIfNull(action);
-
-            try
-            {
-                return await action();
-            }
-            catch (Exception e)
-            {
-                var result = GetResult(apiVersion, e);
-                LogAnswered(e, result);
-                return result;
-            }
         }
 
         // Helpers.

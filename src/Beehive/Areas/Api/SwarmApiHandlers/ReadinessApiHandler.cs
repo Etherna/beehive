@@ -22,12 +22,11 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
     public sealed class ReadinessApiHandler : IReadinessApiHandler
     {
         public Task<IResult> GetReadinessStatus() =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, () =>
-                Task.FromResult(Results.Json(
-                    new ReadinessDto(
-                        "ready",
-                        typeof(ReadinessApiHandler).Assembly.GetName().Version?.ToString() ?? "0.0.0",
-                        "beehive-0.0.0"),
-                    CommonConsts.SwarmJsonSerializerOptions)));
+            Task.FromResult(Results.Json(
+                new ReadinessDto(
+                    "ready",
+                    typeof(ReadinessApiHandler).Assembly.GetName().Version?.ToString() ?? "0.0.0",
+                    "beehive-0.0.0"),
+                CommonConsts.SwarmJsonSerializerOptions));
     }
 }

@@ -40,285 +40,264 @@ namespace Etherna.Beehive.Areas.Api
         IPinsCheckService pinsCheckService)
         : IBeehiveApiHandler
     {
-        public Task<IResult> AddBeeNodeAsync(BeeNodeInput nodeInput) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
+        public async Task<IResult> AddBeeNodeAsync(BeeNodeInput nodeInput)
+        {
+            ArgumentNullException.ThrowIfNull(nodeInput);
+
+            await beeNodeService.AddNodeAsync(
+                new Uri(nodeInput.ConnectionString, UriKind.Absolute),
+                nodeInput.EnableBatchCreation);
+
+            return Results.Created();
+        }
+
+        public async Task<IResult> CountDeprecatedChunksAsync(CancellationToken cancellationToken)
+        {
+            var count = await chunksMigrationService.CountDeprecatedChunksAsync(cancellationToken);
+
+            return Results.Json(
+                new DeprecatedChunksDto(count.LegacyChunks, count.GridFsFiles),
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
+
+        public async Task<IResult> DeleteNodePinsImportsAsync(string id, bool? failed)
+        {
+            ArgumentNullException.ThrowIfNull(id);
+
+            var deletedImports = await nodePinsImportService.DeleteImportsAsync(id, failed);
+
+            return Results.Json(
+                deletedImports,
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
+
+        public async Task<IResult> DeletePinsChecksAsync(bool? failed, CancellationToken cancellationToken)
+        {
+            var deletedChecks = await pinsCheckService.DeleteChecksAsync(failed, cancellationToken);
+
+            return Results.Json(
+                deletedChecks,
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
+
+        public async Task<IResult> FindByIdAsync(string id)
+        {
+            var node = await beehiveDbContext.BeeNodes.FindOneAsync(id);
+            var nodeInstance = await beeNodeLiveManager.GetBeeNodeLiveInstanceAsync(node.Id);
+
+            return Results.Json(
+                new BeeNodeDto(
+                    node.Id,
+                    nodeInstance.Status.ConnectedPeers,
+                    node.ConnectionString,
+                    nodeInstance.Status.Errors,
+                    nodeInstance.Status.Addresses?.Ethereum,
+                    nodeInstance.Status.HeartbeatTimeStamp,
+                    nodeInstance.Status.IsAlive,
+                    node.IsBatchCreationEnabled,
+                    nodeInstance.Status.IsIsolated,
+                    nodeInstance.Status.IsReachable,
+                    nodeInstance.Status.IsWarmingUp,
+                    nodeInstance.Status.Addresses?.Overlay,
+                    nodeInstance.Status.Addresses?.PssPublicKey,
+                    nodeInstance.Status.Addresses?.PublicKey,
+                    nodeInstance.Status.StorageRadius),
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
+
+        public async Task<IResult> GetBeeNodesAsync()
+        {
+            var nodeDtos = new List<BeeNodeDto>();
+        
+            var nodes = await beehiveDbContext.BeeNodes.QueryElementsAsync(elements =>
+                elements.ToListAsync());
+
+            foreach (var node in nodes)
             {
-                ArgumentNullException.ThrowIfNull(nodeInput);
-
-                await beeNodeService.AddNodeAsync(
-                    new Uri(nodeInput.ConnectionString, UriKind.Absolute),
-                    nodeInput.EnableBatchCreation);
-
-                return Results.Created();
-            });
-
-        public Task<IResult> CountDeprecatedChunksAsync(CancellationToken cancellationToken) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var count = await chunksMigrationService.CountDeprecatedChunksAsync(cancellationToken);
-
-                return Results.Json(
-                    new DeprecatedChunksDto(count.LegacyChunks, count.GridFsFiles),
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
-
-        public Task<IResult> DeleteNodePinsImportsAsync(string id, bool? failed) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                ArgumentNullException.ThrowIfNull(id);
-
-                var deletedImports = await nodePinsImportService.DeleteImportsAsync(id, failed);
-
-                return Results.Json(
-                    deletedImports,
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
-
-        public Task<IResult> DeletePinsChecksAsync(bool? failed, CancellationToken cancellationToken) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var deletedChecks = await pinsCheckService.DeleteChecksAsync(failed, cancellationToken);
-
-                return Results.Json(
-                    deletedChecks,
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
-
-        public Task<IResult> FindByIdAsync(string id) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var node = await beehiveDbContext.BeeNodes.FindOneAsync(id);
                 var nodeInstance = await beeNodeLiveManager.GetBeeNodeLiveInstanceAsync(node.Id);
+                nodeDtos.Add(new BeeNodeDto(
+                    node.Id,
+                    nodeInstance.Status.ConnectedPeers,
+                    node.ConnectionString,
+                    nodeInstance.Status.Errors,
+                    nodeInstance.Status.Addresses?.Ethereum,
+                    nodeInstance.Status.HeartbeatTimeStamp,
+                    nodeInstance.Status.IsAlive,
+                    node.IsBatchCreationEnabled,
+                    nodeInstance.Status.IsIsolated,
+                    nodeInstance.Status.IsReachable,
+                    nodeInstance.Status.IsWarmingUp,
+                    nodeInstance.Status.Addresses?.Overlay,
+                    nodeInstance.Status.Addresses?.PssPublicKey,
+                    nodeInstance.Status.Addresses?.PublicKey,
+                    nodeInstance.Status.StorageRadius));
+            }
 
-                return Results.Json(
-                    new BeeNodeDto(
-                        node.Id,
-                        nodeInstance.Status.ConnectedPeers,
-                        node.ConnectionString,
-                        nodeInstance.Status.Errors,
-                        nodeInstance.Status.Addresses?.Ethereum,
-                        nodeInstance.Status.HeartbeatTimeStamp,
-                        nodeInstance.Status.IsAlive,
-                        node.IsBatchCreationEnabled,
-                        nodeInstance.Status.IsIsolated,
-                        nodeInstance.Status.IsReachable,
-                        nodeInstance.Status.IsWarmingUp,
-                        nodeInstance.Status.Addresses?.Overlay,
-                        nodeInstance.Status.Addresses?.PssPublicKey,
-                        nodeInstance.Status.Addresses?.PublicKey,
-                        nodeInstance.Status.StorageRadius),
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
+            return Results.Json(
+                nodeDtos,
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
 
-        public Task<IResult> GetBeeNodesAsync() =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var nodeDtos = new List<BeeNodeDto>();
-            
-                var nodes = await beehiveDbContext.BeeNodes.QueryElementsAsync(elements =>
-                    elements.ToListAsync());
+        public async Task<IResult> GetChunksMigrationsAsync(int page, int take, CancellationToken cancellationToken)
+        {
+            var migrations = await chunksMigrationService.GetMigrationsAsync(page, take, cancellationToken);
 
-                foreach (var node in nodes)
-                {
-                    var nodeInstance = await beeNodeLiveManager.GetBeeNodeLiveInstanceAsync(node.Id);
-                    nodeDtos.Add(new BeeNodeDto(
-                        node.Id,
-                        nodeInstance.Status.ConnectedPeers,
-                        node.ConnectionString,
-                        nodeInstance.Status.Errors,
-                        nodeInstance.Status.Addresses?.Ethereum,
-                        nodeInstance.Status.HeartbeatTimeStamp,
-                        nodeInstance.Status.IsAlive,
-                        node.IsBatchCreationEnabled,
-                        nodeInstance.Status.IsIsolated,
-                        nodeInstance.Status.IsReachable,
-                        nodeInstance.Status.IsWarmingUp,
-                        nodeInstance.Status.Addresses?.Overlay,
-                        nodeInstance.Status.Addresses?.PssPublicKey,
-                        nodeInstance.Status.Addresses?.PublicKey,
-                        nodeInstance.Status.StorageRadius));
-                }
+            return Results.Json(
+                migrations.Select(m => new ChunksMigrationDto(m)),
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
 
-                return Results.Json(
-                    nodeDtos,
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
+        public async Task<IResult> GetNodeNotImportedPinsAsync(string id)
+        {
+            ArgumentNullException.ThrowIfNull(id);
 
-        public Task<IResult> GetChunksMigrationsAsync(int page, int take, CancellationToken cancellationToken) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var migrations = await chunksMigrationService.GetMigrationsAsync(page, take, cancellationToken);
+            var snapshot = await nodePinsImportService.GetPinsSnapshotAsync(id);
 
-                return Results.Json(
-                    migrations.Select(m => new ChunksMigrationDto(m)),
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
+            return Results.Json(
+                snapshot.NotImported,
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
 
-        public Task<IResult> GetNodeNotImportedPinsAsync(string id) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                ArgumentNullException.ThrowIfNull(id);
+        public async Task<IResult> GetNodePinImportsAsync(string id, string importId, bool failedOnly, int page, int take)
+        {
+            var records = await nodePinsImportService.GetPinImportsAsync(
+                id,
+                importId,
+                failedOnly ? NodePinImportOutcome.Failed : null,
+                page,
+                take);
 
-                var snapshot = await nodePinsImportService.GetPinsSnapshotAsync(id);
+            // What the node holds right now, when it can be asked.
+            var pinnedOnNode = await TryGetPinnedOnNodeAsync(id);
 
-                return Results.Json(
-                    snapshot.NotImported,
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
+            return Results.Json(
+                records.Select(r => BuildNodePinImportDto(r, pinnedOnNode?.Contains(r.Reference))),
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
 
-        public Task<IResult> GetNodePinImportsAsync(string id, string importId, bool failedOnly, int page, int take) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var records = await nodePinsImportService.GetPinImportsAsync(
-                    id,
-                    importId,
-                    failedOnly ? NodePinImportOutcome.Failed : null,
-                    page,
-                    take);
+        public async Task<IResult> GetNodePinsImportsAsync(string id, int page, int take)
+        {
+            ArgumentNullException.ThrowIfNull(id);
 
-                // What the node holds right now, when it can be asked.
-                var pinnedOnNode = await TryGetPinnedOnNodeAsync(id);
+            var imports = await nodePinsImportService.GetImportsAsync(page, take, id);
 
-                return Results.Json(
-                    records.Select(r => BuildNodePinImportDto(r, pinnedOnNode?.Contains(r.Reference))),
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
+            return Results.Json(
+                imports.Select(BuildNodePinsImportDto),
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
 
-        public Task<IResult> GetNodePinsImportsAsync(string id, int page, int take) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                ArgumentNullException.ThrowIfNull(id);
+        public async Task<IResult> GetNodesPinsImportsAsync(int page, int take)
+        {
+            var imports = await nodePinsImportService.GetImportsAsync(page, take);
 
-                var imports = await nodePinsImportService.GetImportsAsync(page, take, id);
+            return Results.Json(
+                imports.Select(BuildNodePinsImportDto),
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
 
-                return Results.Json(
-                    imports.Select(BuildNodePinsImportDto),
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
+        public async Task<IResult> GetPinsCheckAsync(string id, CancellationToken cancellationToken)
+        {
+            var check = await pinsCheckService.GetCheckAsync(id, cancellationToken);
 
-        public Task<IResult> GetNodesPinsImportsAsync(int page, int take) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var imports = await nodePinsImportService.GetImportsAsync(page, take);
+            return Results.Json(
+                new PinsCheckDto(check),
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
 
-                return Results.Json(
-                    imports.Select(BuildNodePinsImportDto),
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
+        public async Task<IResult> GetPinsCheckPinsAsync(string id, PinCheckOutcome? outcome, int page, int take, CancellationToken cancellationToken)
+        {
+            var records = await pinsCheckService.GetPinChecksAsync(id, outcome, page, take, cancellationToken);
 
-        public Task<IResult> GetPinsCheckAsync(string id, CancellationToken cancellationToken) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var check = await pinsCheckService.GetCheckAsync(id, cancellationToken);
+            return Results.Json(
+                records.Select(r => new PinCheckDto(r)),
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
 
-                return Results.Json(
-                    new PinsCheckDto(check),
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
+        public async Task<IResult> GetPinsChecksAsync(int page, int take, CancellationToken cancellationToken)
+        {
+            var checks = await pinsCheckService.GetChecksAsync(page, take, cancellationToken);
 
-        public Task<IResult> GetPinsCheckPinsAsync(string id, PinCheckOutcome? outcome, int page, int take, CancellationToken cancellationToken) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var records = await pinsCheckService.GetPinChecksAsync(id, outcome, page, take, cancellationToken);
+            return Results.Json(
+                checks.Select(c => new PinsCheckDto(c)),
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
 
-                return Results.Json(
-                    records.Select(r => new PinCheckDto(r)),
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
+        public async Task<IResult> RemoveBeeNodeAsync(string id)
+        {
+            ArgumentNullException.ThrowIfNull(id);
 
-        public Task<IResult> GetPinsChecksAsync(int page, int take, CancellationToken cancellationToken) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var checks = await pinsCheckService.GetChecksAsync(page, take, cancellationToken);
+            await beeNodeService.RemoveNodeAsync(id);
 
-                return Results.Json(
-                    checks.Select(c => new PinsCheckDto(c)),
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
+            return Results.Ok();
+        }
 
-        public Task<IResult> RemoveBeeNodeAsync(string id) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                ArgumentNullException.ThrowIfNull(id);
+        public async Task<IResult> StartChunksMigrationAsync(CancellationToken cancellationToken)
+        {
+            var migration = await chunksMigrationService.StartMigrationAsync(cancellationToken);
 
-                await beeNodeService.RemoveNodeAsync(id);
+            return Results.Json(
+                new ChunksMigrationDto(migration),
+                CommonConsts.BeehiveV04JsonSerializerOptions,
+                statusCode: StatusCodes.Status202Accepted);
+        }
 
-                return Results.Ok();
-            });
+        public async Task<IResult> StartNodePinsImportAsync(string id, bool unpin, NodePinsImportInput? importInput)
+        {
+            ArgumentNullException.ThrowIfNull(id);
 
-        public Task<IResult> StartChunksMigrationAsync(CancellationToken cancellationToken) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var migration = await chunksMigrationService.StartMigrationAsync(cancellationToken);
+            var node = await beeNodeLiveManager.GetBeeNodeLiveInstanceAsync(id); //not found when not registered
+            var references = (importInput?.References ?? []).Select(r => new SwarmReference(r)).ToArray(); //400 on a bad one
+            var import = await nodePinsImportService.StartImportAsync(node.Id, unpin, references);
 
-                return Results.Json(
-                    new ChunksMigrationDto(migration),
-                    CommonConsts.BeehiveV04JsonSerializerOptions,
-                    statusCode: StatusCodes.Status202Accepted);
-            });
+            return Results.Json(
+                BuildNodePinsImportDto(import),
+                CommonConsts.BeehiveV04JsonSerializerOptions,
+                statusCode: StatusCodes.Status202Accepted);
+        }
 
-        public Task<IResult> StartNodePinsImportAsync(string id, bool unpin, NodePinsImportInput? importInput) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                ArgumentNullException.ThrowIfNull(id);
+        public async Task<IResult> StartPinsCheckAsync(ChunkPinState[]? pinStates, PinsCheckInput? checkInput, CancellationToken cancellationToken)
+        {
+            var references = (checkInput?.References ?? []).Select(r => new SwarmReference(r)).ToArray(); //400 on a bad one
+            var check = await pinsCheckService.StartCheckAsync(pinStates, references, cancellationToken);
 
-                var node = await beeNodeLiveManager.GetBeeNodeLiveInstanceAsync(id); //not found when not registered
-                var references = (importInput?.References ?? []).Select(r => new SwarmReference(r)).ToArray(); //400 on a bad one
-                var import = await nodePinsImportService.StartImportAsync(node.Id, unpin, references);
+            return Results.Json(
+                new PinsCheckDto(check),
+                CommonConsts.BeehiveV04JsonSerializerOptions,
+                statusCode: StatusCodes.Status202Accepted);
+        }
 
-                return Results.Json(
-                    BuildNodePinsImportDto(import),
-                    CommonConsts.BeehiveV04JsonSerializerOptions,
-                    statusCode: StatusCodes.Status202Accepted);
-            });
+        public async Task<IResult> StopChunksMigrationAsync(string id, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(id);
 
-        public Task<IResult> StartPinsCheckAsync(ChunkPinState[]? pinStates, PinsCheckInput? checkInput, CancellationToken cancellationToken) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var references = (checkInput?.References ?? []).Select(r => new SwarmReference(r)).ToArray(); //400 on a bad one
-                var check = await pinsCheckService.StartCheckAsync(pinStates, references, cancellationToken);
+            var migration = await chunksMigrationService.StopMigrationAsync(id, cancellationToken);
 
-                return Results.Json(
-                    new PinsCheckDto(check),
-                    CommonConsts.BeehiveV04JsonSerializerOptions,
-                    statusCode: StatusCodes.Status202Accepted);
-            });
+            return Results.Json(
+                new ChunksMigrationDto(migration),
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
 
-        public Task<IResult> StopChunksMigrationAsync(string id, CancellationToken cancellationToken) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                ArgumentNullException.ThrowIfNull(id);
+        public async Task<IResult> StopPinsCheckAsync(string id, CancellationToken cancellationToken)
+        {
+            var check = await pinsCheckService.StopCheckAsync(id, cancellationToken);
 
-                var migration = await chunksMigrationService.StopMigrationAsync(id, cancellationToken);
+            return Results.Json(
+                new PinsCheckDto(check),
+                CommonConsts.BeehiveV04JsonSerializerOptions);
+        }
 
-                return Results.Json(
-                    new ChunksMigrationDto(migration),
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
+        public async Task<IResult> UpdateBeeNodeAsync(string id, BeeNodeInput nodeInput)
+        {
+            ArgumentNullException.ThrowIfNull(id);
+            ArgumentNullException.ThrowIfNull(nodeInput);
 
-        public Task<IResult> StopPinsCheckAsync(string id, CancellationToken cancellationToken) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                var check = await pinsCheckService.StopCheckAsync(id, cancellationToken);
+            await beeNodeService.UpdateNodeAsync(
+                id,
+                new Uri(nodeInput.ConnectionString, UriKind.Absolute),
+                nodeInput.EnableBatchCreation);
 
-                return Results.Json(
-                    new PinsCheckDto(check),
-                    CommonConsts.BeehiveV04JsonSerializerOptions);
-            });
-
-        public Task<IResult> UpdateBeeNodeAsync(string id, BeeNodeInput nodeInput) =>
-            ExceptionHandler.RunAsync(ApiVersion.BeehiveV04, async () =>
-            {
-                ArgumentNullException.ThrowIfNull(id);
-                ArgumentNullException.ThrowIfNull(nodeInput);
-
-                await beeNodeService.UpdateNodeAsync(
-                    id,
-                    new Uri(nodeInput.ConnectionString, UriKind.Absolute),
-                    nodeInput.EnableBatchCreation);
-
-                return Results.Ok();
-            });
+            return Results.Ok();
+        }
 
         // Helpers.
         private static NodePinImportDto BuildNodePinImportDto(NodePinImport record, bool? isOnNode) =>

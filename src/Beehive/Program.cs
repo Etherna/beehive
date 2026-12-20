@@ -368,7 +368,7 @@ namespace Etherna.Beehive
 
             app.UseAuthorization();
 
-            // Answer the exceptions of the api results, which execute after their handlers returned.
+            // Answer the exceptions of the api endpoints, thrown by the handlers or by the results they return.
             app.UseMiddleware<ApiExceptionMiddleware>();
 
             // Add api and pages.

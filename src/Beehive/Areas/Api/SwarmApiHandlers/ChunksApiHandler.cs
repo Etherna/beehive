@@ -37,162 +37,158 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         ISerializerModifierAccessor serializerModifierAccessor)
         : IChunksApiHandler
     {
-        public Task<IResult> DownloadChunkAsync(SwarmHash hash) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                await using var chunkStore = new BeehiveChunkStore(
-                    beeNodeLiveManager,
-                    dbContext,
-                    logger,
-                    serializerModifierAccessor);
+        public async Task<IResult> DownloadChunkAsync(SwarmHash hash)
+        {
+            await using var chunkStore = new BeehiveChunkStore(
+                beeNodeLiveManager,
+                dbContext,
+                logger,
+                serializerModifierAccessor);
 
-                var chunk = await chunkStore.GetAsync(hash);
+            var chunk = await chunkStore.GetAsync(hash);
 
-                return Results.File(
-                    chunk.GetFullPayload().ToArray(),
-                    BeehiveHttpConsts.BinaryOctetStreamContentType);
-            });
+            return Results.File(
+                chunk.GetFullPayload().ToArray(),
+                BeehiveHttpConsts.BinaryOctetStreamContentType);
+        }
 
-        public Task<IResult> GetChunkHeadersAsync(SwarmHash hash) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                await using var chunkStore = new BeehiveChunkStore(
-                    beeNodeLiveManager,
-                    dbContext,
-                    logger,
-                    serializerModifierAccessor);
+        public async Task<IResult> GetChunkHeadersAsync(SwarmHash hash)
+        {
+            await using var chunkStore = new BeehiveChunkStore(
+                beeNodeLiveManager,
+                dbContext,
+                logger,
+                serializerModifierAccessor);
 
-                var hasChunk = await chunkStore.HasChunkAsync(hash);
-                return hasChunk ? Results.Ok() : Results.NotFound();
-            });
+            var hasChunk = await chunkStore.HasChunkAsync(hash);
+            return hasChunk ? Results.Ok() : Results.NotFound();
+        }
 
-        public Task<IResult> BulkUploadChunksAsync(Stream dataStream, PostageBatchId batchId) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                ArgumentNullException.ThrowIfNull(dataStream);
-                
-                // Read payload.
-                byte[] payload;
-                await using (var memoryStream = new MemoryStream())
-                {
-                    await dataStream.CopyToAsync(memoryStream);
-                    payload = memoryStream.ToArray();
-                }
-                
-                // Try to consume data from request.
-                var chunkBmt = new SwarmChunkBmt();
-                List<SwarmCac> chunks = [];
-                for (int i = 0; i < payload.Length;)
-                {
-                    //read chunk size
-                    var chunkSize = ReadUshort(payload.AsSpan()[i..(i + sizeof(ushort))]);
-                    i += sizeof(ushort);
-                    if (chunkSize > SwarmCac.SpanDataSize)
-                        throw new InvalidOperationException("Invalid chunk size");
-
-                    //read and hash chunk payload
-                    var chunkPayload = payload[i..(i + chunkSize)];
-                    i += chunkSize;
-                    
-                    var hash = chunkBmt.Hash(chunkPayload);
-                    chunkBmt.Clear();
-                    var chunk = new SwarmCac(hash, chunkPayload);
-                    chunks.Add(chunk);
-                    
-                    //verify hash
-                    var checkHash = ReadSwarmHash(payload.AsSpan()[i..(i + SwarmHash.HashSize)]);
-                    i += SwarmHash.HashSize;
-                    if (checkHash != hash)
-                        throw new InvalidDataException("Invalid hash with provided data");
-                }
-                
-                // Store chunk.
-                await dataService.UploadAsync(
-                    batchId,
-                    null,
-                    false,
-                    false,
-                    async (chunkStore, postageStamper, cancellationToken) =>
-                    {
-                        foreach (var chunk in chunks)
-                        {
-                            postageStamper.Stamp(chunk.Hash);
-                            await chunkStore.AddAsync(chunk, cancellationToken);
-                        }
-
-                        return new SwarmReference(SwarmHash.Zero, null);
-                    });
-
-                // Reply.
-                return Results.Created();
-            });
-
-        public Task<IResult> UploadChunkAsync(Stream dataStream, PostageBatchId? batchId, PostageStamp? postageStamp) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                ArgumentNullException.ThrowIfNull(dataStream);
+        public async Task<IResult> BulkUploadChunksAsync(Stream dataStream, PostageBatchId batchId)
+        {
+            ArgumentNullException.ThrowIfNull(dataStream);
             
-                // Read payload.
-                byte[] payload;
-                await using (var memoryStream = new MemoryStream())
-                {
-                    await dataStream.CopyToAsync(memoryStream);
-                    payload = memoryStream.ToArray();
-                }
+            // Read payload.
+            byte[] payload;
+            await using (var memoryStream = new MemoryStream())
+            {
+                await dataStream.CopyToAsync(memoryStream);
+                payload = memoryStream.ToArray();
+            }
             
-                if (payload.Length < SwarmCac.SpanSize)
-                    throw new ArgumentOutOfRangeException(nameof(dataStream), payload.Length, $"Data is smaller than {SwarmCac.SpanSize} bytes");
+            // Try to consume data from request.
+            var chunkBmt = new SwarmChunkBmt();
+            List<SwarmCac> chunks = [];
+            for (int i = 0; i < payload.Length;)
+            {
+                //read chunk size
+                var chunkSize = ReadUshort(payload.AsSpan()[i..(i + sizeof(ushort))]);
+                i += sizeof(ushort);
+                if (chunkSize > SwarmCac.SpanDataSize)
+                    throw new InvalidOperationException("Invalid chunk size");
 
-                // Build chunk. As Bee, data within cac size limits is a cac, larger data can only be a soc.
-                var chunkBmt = new SwarmChunkBmt();
-                SwarmChunk chunk;
-                if (payload.Length <= SwarmCac.SpanDataSize)
-                {
-                    //hash content addressed chunk
-                    var hash = chunkBmt.Hash(
-                        payload[..SwarmCac.SpanSize].ToArray(),
-                        payload[SwarmCac.SpanSize..].ToArray());
-                    chunk = new SwarmCac(hash, payload);
-                }
-                else
-                {
-                    //parse and validate single owner chunk
-                    var soc = SwarmSoc.BuildFromBytes(null, payload, chunkBmt);
-                    if (!soc.ValidateSoc(chunkBmt.Hasher))
-                        throw new ArgumentException("Invalid single owner chunk");
-                    chunk = soc;
-                }
-
-                // Recover batch owner, if required.
-                EthAddress? owner = null;
-                if (postageStamp != null)
-                    owner = postageStamp.Value.RecoverBatchOwner(chunk.Hash, chunkBmt.Hasher);
+                //read and hash chunk payload
+                var chunkPayload = payload[i..(i + chunkSize)];
+                i += chunkSize;
+                
+                var hash = chunkBmt.Hash(chunkPayload);
+                chunkBmt.Clear();
+                var chunk = new SwarmCac(hash, chunkPayload);
+                chunks.Add(chunk);
+                
+                //verify hash
+                var checkHash = ReadSwarmHash(payload.AsSpan()[i..(i + SwarmHash.HashSize)]);
+                i += SwarmHash.HashSize;
+                if (checkHash != hash)
+                    throw new InvalidDataException("Invalid hash with provided data");
+            }
             
-                // Store chunk.
-                var reference = await dataService.UploadAsync(
-                    batchId ?? postageStamp?.BatchId ?? throw new InvalidOperationException(),
-                    owner,
-                    false,
-                    false,
-                    async (chunkStore, postageStamper, cancellationToken) =>
+            // Store chunk.
+            await dataService.UploadAsync(
+                batchId,
+                null,
+                false,
+                false,
+                async (chunkStore, postageStamper, cancellationToken) =>
+                {
+                    foreach (var chunk in chunks)
                     {
                         postageStamper.Stamp(chunk.Hash);
                         await chunkStore.AddAsync(chunk, cancellationToken);
+                    }
 
-                        return new SwarmReference(chunk.Hash, null);
-                    },
-                    postageStamp is null
-                        ? null
-                        : new Dictionary<SwarmHash, PostageStamp>
-                        {
-                            [chunk.Hash] = postageStamp.Value
-                        });
-            
-                return Results.Json(
-                    new ChunkReferenceDto(reference),
-                    CommonConsts.SwarmJsonSerializerOptions,
-                    statusCode: StatusCodes.Status201Created);
-            });
+                    return new SwarmReference(SwarmHash.Zero, null);
+                });
+
+            // Reply.
+            return Results.Created();
+        }
+
+        public async Task<IResult> UploadChunkAsync(Stream dataStream, PostageBatchId? batchId, PostageStamp? postageStamp)
+        {
+            ArgumentNullException.ThrowIfNull(dataStream);
+        
+            // Read payload.
+            byte[] payload;
+            await using (var memoryStream = new MemoryStream())
+            {
+                await dataStream.CopyToAsync(memoryStream);
+                payload = memoryStream.ToArray();
+            }
+        
+            if (payload.Length < SwarmCac.SpanSize)
+                throw new ArgumentOutOfRangeException(nameof(dataStream), payload.Length, $"Data is smaller than {SwarmCac.SpanSize} bytes");
+
+            // Build chunk. As Bee, data within cac size limits is a cac, larger data can only be a soc.
+            var chunkBmt = new SwarmChunkBmt();
+            SwarmChunk chunk;
+            if (payload.Length <= SwarmCac.SpanDataSize)
+            {
+                //hash content addressed chunk
+                var hash = chunkBmt.Hash(
+                    payload[..SwarmCac.SpanSize].ToArray(),
+                    payload[SwarmCac.SpanSize..].ToArray());
+                chunk = new SwarmCac(hash, payload);
+            }
+            else
+            {
+                //parse and validate single owner chunk
+                var soc = SwarmSoc.BuildFromBytes(null, payload, chunkBmt);
+                if (!soc.ValidateSoc(chunkBmt.Hasher))
+                    throw new ArgumentException("Invalid single owner chunk");
+                chunk = soc;
+            }
+
+            // Recover batch owner, if required.
+            EthAddress? owner = null;
+            if (postageStamp != null)
+                owner = postageStamp.Value.RecoverBatchOwner(chunk.Hash, chunkBmt.Hasher);
+        
+            // Store chunk.
+            var reference = await dataService.UploadAsync(
+                batchId ?? postageStamp?.BatchId ?? throw new InvalidOperationException(),
+                owner,
+                false,
+                false,
+                async (chunkStore, postageStamper, cancellationToken) =>
+                {
+                    postageStamper.Stamp(chunk.Hash);
+                    await chunkStore.AddAsync(chunk, cancellationToken);
+
+                    return new SwarmReference(chunk.Hash, null);
+                },
+                postageStamp is null
+                    ? null
+                    : new Dictionary<SwarmHash, PostageStamp>
+                    {
+                        [chunk.Hash] = postageStamp.Value
+                    });
+        
+            return Results.Json(
+                new ChunkReferenceDto(reference),
+                CommonConsts.SwarmJsonSerializerOptions,
+                statusCode: StatusCodes.Status201Created);
+        }
         
         // Helpers.
         private static SwarmHash ReadSwarmHash(Span<byte> payload)

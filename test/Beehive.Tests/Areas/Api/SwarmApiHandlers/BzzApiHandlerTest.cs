@@ -117,26 +117,11 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             //with the reference of the document
             var chunks = new MemoryChunkStore();
             var siteReference = await NewSiteAsync(chunks);
-            var signer = new PrivateKeySigner(new EthPrivateKey(OwnerPrivateKey));
-            var feed = new SwarmSequenceFeed(signer.PublicAddress, SwarmFeedTopic.FromByteArray(new byte[32]));
-            var feedChunk = SwarmSequenceFeedChunk.BuildNew(
-                feed,
-                new SwarmSequenceFeedIndex(0),
-                ((SwarmCac)chunks.AllChunks[siteReference.Hash]).SpanData, //a v2 update embeds the wrapped chunk
-                new SwarmChunkBmt());
-            feedChunk.Sign(signer, new Hasher());
-            await chunks.AddAsync(feedChunk, TestContext.Current.CancellationToken);
-            var feedService = new FeedService();
-            var feedManifestReference = await feedService.UploadFeedManifestAsync(
-                feed,
-                new Hasher(),
-                postageStamper: new FakePostageStamper(),
-                chunkStore: chunks,
-                cancellationToken: TestContext.Current.CancellationToken);
+            var feedManifestReference = await NewFeedManifestAsync(chunks, siteReference);
             var env = NewEnvironmentHolding(chunks);
             var indexReference = await ReferenceOfAsync(IndexDocument);
             env.HttpContext.Request.Headers.IfNoneMatch = $"\"{indexReference}\"";
-            var handler = NewHandler(env, feedService: feedService);
+            var handler = NewHandler(env, feedService: new FeedService());
 
             // Action.
             await env.ExecuteSwarmApiAsync(() => handler.DownloadBzzAsync(
@@ -151,6 +136,39 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             Assert.Equal(StatusCodes.Status304NotModified, response.StatusCode);
             Assert.Equal($"\"{indexReference}\"", response.Headers.ETag);
             Assert.Empty(env.GetResponseBody());
+        }
+
+        [Fact]
+        public async Task DownloadThroughAFeedOfAMissingPathAnswersNotFoundWithTheHeadersOfTheFeed()
+        {
+            // Setup.
+            //the one update of the feed wraps a manifest without the asked path, nor an error document
+            var chunks = new MemoryChunkStore();
+            var upload = await new ChunkService().UploadSingleFileAsync(
+                new byte[42],
+                "text/plain",
+                "file.txt",
+                new Hasher(),
+                postageStamper: new FakePostageStamper(),
+                chunkStore: chunks,
+                cancellationToken: TestContext.Current.CancellationToken);
+            var feedManifestReference = await NewFeedManifestAsync(chunks, upload.Reference);
+            var env = NewEnvironmentHolding(chunks);
+            var handler = NewHandler(env, feedService: new FeedService());
+
+            // Action.
+            await env.ExecuteSwarmApiAsync(() => handler.DownloadBzzAsync(
+                $"{feedManifestReference}/missing.txt",
+                RedundancyLevel.None,
+                RedundancyStrategy.None,
+                false));
+
+            // Assert.
+            //the next update can have the path: no cache keeps the answer, which tells the update it was searched in
+            var response = env.HttpContext.Response;
+            Assert.Equal(StatusCodes.Status404NotFound, response.StatusCode);
+            Assert.Contains("no-store", response.Headers.CacheControl.ToArray());
+            Assert.Equal("0000000000000000", response.Headers[SwarmHttpConsts.SwarmFeedIndexHeader]);
         }
 
         [Fact]
@@ -261,6 +279,28 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
             foreach (var chunk in chunks.AllChunks.Values)
                 env.DbChunks.Add(HandlerTestEnvironment.DocumentOf(chunk));
             return env;
+        }
+
+        /// <summary>
+        /// The manifest of a sequence feed with one update, wrapping the root chunk of the given content: its chunks
+        /// go in the given store, which holds the ones of the content
+        /// </summary>
+        private static async Task<SwarmReference> NewFeedManifestAsync(MemoryChunkStore chunks, SwarmReference contentReference)
+        {
+            var signer = new PrivateKeySigner(new EthPrivateKey(OwnerPrivateKey));
+            var feed = new SwarmSequenceFeed(signer.PublicAddress, SwarmFeedTopic.FromByteArray(new byte[32]));
+            var feedChunk = SwarmSequenceFeedChunk.BuildNew(
+                feed,
+                new SwarmSequenceFeedIndex(0),
+                ((SwarmCac)chunks.AllChunks[contentReference.Hash]).SpanData, //a v2 update embeds the wrapped chunk
+                new SwarmChunkBmt());
+            feedChunk.Sign(signer, new Hasher());
+            await chunks.AddAsync(feedChunk);
+            return await new FeedService().UploadFeedManifestAsync(
+                feed,
+                new Hasher(),
+                postageStamper: new FakePostageStamper(),
+                chunkStore: chunks);
         }
 
         private static BzzApiHandler NewHandler(

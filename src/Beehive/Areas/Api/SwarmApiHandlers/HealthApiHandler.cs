@@ -22,12 +22,11 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
     public sealed class HealthApiHandler : IHealthApiHandler
     {
         public Task<IResult> GetHealthStatus() =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, () =>
-                Task.FromResult(Results.Json(
-                    new HealthDto(
-                        "ok",
-                        typeof(HealthApiHandler).Assembly.GetName().Version?.ToString() ?? "0.0.0",
-                        "beehive-0.0.0"),
-                    CommonConsts.SwarmJsonSerializerOptions)));
+            Task.FromResult(Results.Json(
+                new HealthDto(
+                    "ok",
+                    typeof(HealthApiHandler).Assembly.GetName().Version?.ToString() ?? "0.0.0",
+                    "beehive-0.0.0"),
+                CommonConsts.SwarmJsonSerializerOptions));
     }
 }

@@ -25,6 +25,7 @@ using Etherna.SwarmSdk.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Net.Http.Headers;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading.Tasks;
 
@@ -39,69 +40,68 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         ISerializerModifierAccessor serializerModifierAccessor)
         : IBytesApiHandler
     {
-        public Task<IResult> DownloadBytesAsync(
+        [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The chunk store is disposed with the response, which streams through it")]
+        public async Task<IResult> DownloadBytesAsync(
             SwarmReference reference,
             RedundancyLevel redundancyLevel,
             RedundancyStrategy redundancyStrategy,
-            bool redundancyStrategyFallback) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var httpContext = httpContextAccessor.HttpContext!;
+            bool redundancyStrategyFallback)
+        {
+            var httpContext = httpContextAccessor.HttpContext!;
 
-                //the store lives as long as the response: the data stream reads the chunks through it, and the store
-                //saves the ones read from the nodes, while the body is written, after this handler returned.
-                var chunkStore = new BeehiveChunkStore(beeNodeLiveManager, dbContext, logger, serializerModifierAccessor);
-                httpContext.Response.RegisterForDisposeAsync(chunkStore);
-                var dataStream = await ChunkDataStream.BuildNewAsync(
-                    reference,
-                    chunkStore,
-                    redundancyLevel,
-                    redundancyStrategy,
-                    redundancyStrategyFallback);
+            //the store lives as long as the response: the data stream reads the chunks through it, and the store
+            //saves the ones read from the nodes, while the body is written, after this handler returned.
+            var chunkStore = new BeehiveChunkStore(beeNodeLiveManager, dbContext, logger, serializerModifierAccessor);
+            httpContext.Response.RegisterForDisposeAsync(chunkStore);
+            var dataStream = await ChunkDataStream.BuildNewAsync(
+                reference,
+                chunkStore,
+                redundancyLevel,
+                redundancyStrategy,
+                redundancyStrategyFallback);
 
-                //the file result answers the preconditions on the entity tag, and writes no body on HEAD. Range
-                //processing emits non-safelisted Accept-Ranges (and Content-Range on partial responses).
-                httpContext.Response.Headers.ExposeHeaders(
-                    HeaderNames.AcceptRanges,
-                    HeaderNames.ContentRange,
-                    HeaderNames.ETag);
-                return Results.Stream(
-                    dataStream,
-                    BeehiveHttpConsts.ApplicationOctetStreamContentType,
-                    entityTag: dataStream.Reference.ToEntityTag(),
-                    enableRangeProcessing: true);
-            });
+            //the file result answers the preconditions on the entity tag, and writes no body on HEAD. Range
+            //processing emits non-safelisted Accept-Ranges (and Content-Range on partial responses).
+            httpContext.Response.Headers.ExposeHeaders(
+                HeaderNames.AcceptRanges,
+                HeaderNames.ContentRange,
+                HeaderNames.ETag);
+            return Results.Stream(
+                dataStream,
+                BeehiveHttpConsts.ApplicationOctetStreamContentType,
+                entityTag: dataStream.Reference.ToEntityTag(),
+                enableRangeProcessing: true);
+        }
 
-        public Task<IResult> UploadBytesAsync(
+        public async Task<IResult> UploadBytesAsync(
             Stream dataStream,
             PostageBatchId batchId,
             ushort compactLevel,
             bool encrypt,
             bool pinContent,
-            RedundancyLevel redundancyLevel) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var reference = await dataService.UploadAsync(
-                    batchId: batchId,
-                    batchOwner: null,
-                    useChunkCompaction: compactLevel > 0,
-                    pinContent: pinContent,
-                    chunkingFuncAsync: async (chunkStore, postageStamper, cancellationToken) =>
-                    {
-                        using var fileHasherPipeline = HasherPipelineBuilder.BuildNewHasherPipeline(
-                            chunkStore,
-                            postageStamper,
-                            redundancyLevel,
-                            encrypt,
-                            compactLevel,
-                            null);
-                        return await fileHasherPipeline.HashDataAsync(dataStream, cancellationToken);
-                    });
+            RedundancyLevel redundancyLevel)
+        {
+            var reference = await dataService.UploadAsync(
+                batchId: batchId,
+                batchOwner: null,
+                useChunkCompaction: compactLevel > 0,
+                pinContent: pinContent,
+                chunkingFuncAsync: async (chunkStore, postageStamper, cancellationToken) =>
+                {
+                    using var fileHasherPipeline = HasherPipelineBuilder.BuildNewHasherPipeline(
+                        chunkStore,
+                        postageStamper,
+                        redundancyLevel,
+                        encrypt,
+                        compactLevel,
+                        null);
+                    return await fileHasherPipeline.HashDataAsync(dataStream, cancellationToken);
+                });
 
-                return Results.Json(
-                    new ChunkReferenceDto(reference),
-                    CommonConsts.SwarmJsonSerializerOptions,
-                    statusCode: StatusCodes.Status201Created);
-            });
+            return Results.Json(
+                new ChunkReferenceDto(reference),
+                CommonConsts.SwarmJsonSerializerOptions,
+                statusCode: StatusCodes.Status201Created);
+        }
     }
 }

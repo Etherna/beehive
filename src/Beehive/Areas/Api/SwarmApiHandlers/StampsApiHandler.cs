@@ -29,118 +29,112 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         IPostageBatchService postageBatchService)
         : IStampsApiHandler
     {
-        public Task<IResult> BuyPostageBatchAsync(
+        public async Task<IResult> BuyPostageBatchAsync(
             BzzValue amount,
             int depth,
             string? label,
             bool immutable,
             ulong? gasLimit,
-            XDaiValue? gasPrice) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var (batchId, txHash) = await postageBatchService.BuyPostageBatchAsync(
-                    amount, depth, label, immutable, gasLimit, gasPrice);
+            XDaiValue? gasPrice)
+        {
+            var (batchId, txHash) = await postageBatchService.BuyPostageBatchAsync(
+                amount, depth, label, immutable, gasLimit, gasPrice);
 
-                return Results.Json(
-                    new PostageBatchIdWithTxHashDto(batchId, txHash),
-                    CommonConsts.SwarmJsonSerializerOptions,
-                    statusCode: StatusCodes.Status201Created);
-            });
+            return Results.Json(
+                new PostageBatchIdWithTxHashDto(batchId, txHash),
+                CommonConsts.SwarmJsonSerializerOptions,
+                statusCode: StatusCodes.Status201Created);
+        }
 
-        public Task<IResult> DilutePostageBatchAsync(
+        public async Task<IResult> DilutePostageBatchAsync(
             PostageBatchId batchId,
             int depth,
             ulong? gasLimit,
-            XDaiValue? gasPrice) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var txHash = await postageBatchService.DilutePostageBatchAsync(batchId, depth, gasLimit, gasPrice);
-            
-                return Results.Json(
-                    new PostageBatchIdWithTxHashDto(batchId, txHash),
-                    CommonConsts.SwarmJsonSerializerOptions,
-                    statusCode: StatusCodes.Status202Accepted);
-            });
+            XDaiValue? gasPrice)
+        {
+            var txHash = await postageBatchService.DilutePostageBatchAsync(batchId, depth, gasLimit, gasPrice);
+        
+            return Results.Json(
+                new PostageBatchIdWithTxHashDto(batchId, txHash),
+                CommonConsts.SwarmJsonSerializerOptions,
+                statusCode: StatusCodes.Status202Accepted);
+        }
 
-        public Task<IResult> GetOwnedPostageBatchesAsync() =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var postageBatches = await postageBatchService.GetOwnedPostageBatchesAsync();
+        public async Task<IResult> GetOwnedPostageBatchesAsync()
+        {
+            var postageBatches = await postageBatchService.GetOwnedPostageBatchesAsync();
 
-                return Results.Json(
-                    new PostageBatchStampListDto(postageBatches.Select(b =>
-                        new PostageBatchDto(
-                            b.Amount,
-                            b.BatchId,
-                            b.Ttl,
-                            b.BlockNumber,
-                            PostageBatch.BucketDepth,
-                            b.Depth,
-                            b.Error,
-                            b.Exists,
-                            b.IsImmutable,
-                            b.Label,
-                            b.IsUsable,
-                            b.Utilization))),
-                    CommonConsts.SwarmJsonSerializerOptions);
-            });
-
-        public Task<IResult> GetPostageBatchAsync(PostageBatchId batchId) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var postageBatch = await postageBatchService.TryGetPostageBatchDetailsAsync(batchId);
-                if (postageBatch is null)
-                    throw new KeyNotFoundException();
-                
-                // Emulate bee response when postage batch is not usable.
-                // A batch whose owner node could not answer is reported instead, with its error.
-                if (postageBatch.Error is null && !postageBatch.IsUsable)
-                    throw new BadHttpRequestException(ErrorResults.BatchNotUsableErrorMessage);
-                
-                return Results.Json(
+            return Results.Json(
+                new PostageBatchStampListDto(postageBatches.Select(b =>
                     new PostageBatchDto(
-                        postageBatch.Amount,
-                        postageBatch.BatchId,
-                        postageBatch.Ttl,
-                        postageBatch.BlockNumber,
+                        b.Amount,
+                        b.BatchId,
+                        b.Ttl,
+                        b.BlockNumber,
                         PostageBatch.BucketDepth,
-                        postageBatch.Depth,
-                        postageBatch.Error,
-                        postageBatch.Exists,
-                        postageBatch.IsImmutable,
-                        postageBatch.Label,
-                        postageBatch.IsUsable,
-                        postageBatch.Utilization),
-                    CommonConsts.SwarmJsonSerializerOptions);
-            });
+                        b.Depth,
+                        b.Error,
+                        b.Exists,
+                        b.IsImmutable,
+                        b.Label,
+                        b.IsUsable,
+                        b.Utilization))),
+                CommonConsts.SwarmJsonSerializerOptions);
+        }
 
-        public Task<IResult> GetPostageBatchBucketsAsync(PostageBatchId batchId) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var postageBatch = await dbContext.PostageBatchesCache.TryFindOneAsync(b => b.BatchId == batchId);
-                if (postageBatch is null)
-                    throw new KeyNotFoundException();// return new BeeNotFoundResult();
-                return Results.Json(
-                    new PostageBatchBucketsDto(
-                        postageBatch.Depth,
-                        PostageBatch.BucketDepth,
-                        postageBatch.Buckets.Select((c, i) => new PostageBatchBucketDto(i, c))),
-                    CommonConsts.SwarmJsonSerializerOptions);
-            });
+        public async Task<IResult> GetPostageBatchAsync(PostageBatchId batchId)
+        {
+            var postageBatch = await postageBatchService.TryGetPostageBatchDetailsAsync(batchId);
+            if (postageBatch is null)
+                throw new KeyNotFoundException();
+            
+            // Emulate bee response when postage batch is not usable.
+            // A batch whose owner node could not answer is reported instead, with its error.
+            if (postageBatch.Error is null && !postageBatch.IsUsable)
+                throw new BadHttpRequestException(ErrorResults.BatchNotUsableErrorMessage);
+            
+            return Results.Json(
+                new PostageBatchDto(
+                    postageBatch.Amount,
+                    postageBatch.BatchId,
+                    postageBatch.Ttl,
+                    postageBatch.BlockNumber,
+                    PostageBatch.BucketDepth,
+                    postageBatch.Depth,
+                    postageBatch.Error,
+                    postageBatch.Exists,
+                    postageBatch.IsImmutable,
+                    postageBatch.Label,
+                    postageBatch.IsUsable,
+                    postageBatch.Utilization),
+                CommonConsts.SwarmJsonSerializerOptions);
+        }
 
-        public Task<IResult> TopUpPostageBatchAsync(
+        public async Task<IResult> GetPostageBatchBucketsAsync(PostageBatchId batchId)
+        {
+            var postageBatch = await dbContext.PostageBatchesCache.TryFindOneAsync(b => b.BatchId == batchId);
+            if (postageBatch is null)
+                throw new KeyNotFoundException();// return new BeeNotFoundResult();
+            return Results.Json(
+                new PostageBatchBucketsDto(
+                    postageBatch.Depth,
+                    PostageBatch.BucketDepth,
+                    postageBatch.Buckets.Select((c, i) => new PostageBatchBucketDto(i, c))),
+                CommonConsts.SwarmJsonSerializerOptions);
+        }
+
+        public async Task<IResult> TopUpPostageBatchAsync(
             PostageBatchId batchId,
             BzzValue amount,
             ulong? gasLimit,
-            XDaiValue? gasPrice) =>
-            ExceptionHandler.RunAsync(ApiVersion.Swarm, async () =>
-            {
-                var txHash = await postageBatchService.TopUpPostageBatchAsync(batchId, amount, gasLimit, gasPrice);
-            
-                return Results.Json(
-                    new PostageBatchIdWithTxHashDto(batchId, txHash),
-                    CommonConsts.SwarmJsonSerializerOptions,
-                    statusCode: StatusCodes.Status202Accepted);
-            });
+            XDaiValue? gasPrice)
+        {
+            var txHash = await postageBatchService.TopUpPostageBatchAsync(batchId, amount, gasLimit, gasPrice);
+        
+            return Results.Json(
+                new PostageBatchIdWithTxHashDto(batchId, txHash),
+                CommonConsts.SwarmJsonSerializerOptions,
+                statusCode: StatusCodes.Status202Accepted);
+        }
     }
 }
