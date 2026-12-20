@@ -213,8 +213,8 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                                 case BeehiveHttpConsts.MultiPartFormDataContentType:
                                     foreach (var file in request.Form.Files)
                                     {
-                                        // Combine tempDirectory with file path to respect directory structure.
-                                        var filePath = Path.Combine(tempDirectory, file.FileName);
+                                        // The name of the file carries the directory structure.
+                                        var filePath = GetUploadedFilePath(tempDirectory, file.FileName);
 
                                         // Ensure directory structure exists.
                                         var parentDirPath = Path.GetDirectoryName(filePath);
@@ -235,17 +235,25 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
                                         while (await tarInput.GetNextEntryAsync(cancellationToken) is
                                                { } entry)
                                         {
-                                            var outputPath = Path.Combine(tempDirectory, entry.Name);
+                                            // A hard link is a file whose content is in another entry: refuse it,
+                                            // or the upload would silently miss a file.
+                                            if (entry.TarHeader.TypeFlag is TarHeader.LF_LINK)
+                                                throw new InvalidDataException(
+                                                    $"The uploaded file \"{entry.Name}\" is a hard link, its content is not in its entry");
+
+                                            // Take the regular files only: a directory is created by the files it
+                                            // holds, a symbolic link or a device has no content to upload.
+                                            if (entry.IsDirectory ||
+                                                entry.TarHeader.TypeFlag is not (TarHeader.LF_NORMAL or TarHeader.LF_OLDNORM))
+                                                continue;
+
+                                            var outputPath = GetUploadedFilePath(tempDirectory, entry.Name);
                                             var parentDir = Path.GetDirectoryName(outputPath);
                                             if (parentDir != null && !Directory.Exists(parentDir))
                                                 Directory.CreateDirectory(parentDir);
 
-                                            if (!entry.IsDirectory)
-                                            {
-                                                await using var outputStream = File.Create(outputPath);
-                                                await tarInput.CopyEntryContentsAsync(outputStream,
-                                                    cancellationToken);
-                                            }
+                                            await using var outputStream = File.Create(outputPath);
+                                            await tarInput.CopyEntryContentsAsync(outputStream, cancellationToken);
                                         }
                                     }
 
@@ -304,6 +312,19 @@ namespace Etherna.Beehive.Areas.Api.SwarmApiHandlers
         }
 
         // Helpers.
+        /// <summary>
+        /// The path of an uploaded file in the directory of its upload, from the name the client gives it: a name
+        /// that resolves to anything but a path inside the directory is refused
+        /// </summary>
+        internal static string GetUploadedFilePath(string directoryPath, string fileName)
+        {
+            var directoryFullPath = Path.GetFullPath(directoryPath);
+            var filePath = Path.GetFullPath(fileName, directoryFullPath);
+            if (!filePath.StartsWith(directoryFullPath + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidDataException($"The uploaded file \"{fileName}\" is not inside the directory of its upload");
+            return filePath;
+        }
+
         private static IResult NewPermanentRedirectResult(SwarmAddress address, QueryString queryString) =>
             Results.Redirect("/bzz/" + address + queryString, permanent: true, preserveMethod: true);
     }

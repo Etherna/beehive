@@ -22,6 +22,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=publish /app/publish .
+# The unprivileged user of the aspnet image: it reads the application folder, owned by root, and writes none of it.
+USER $APP_UID
 # Liveness of the process only: /livez depends on nothing else, and answers the localhost host only.
 # A deployment moving beehive to another port overrides the test.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
