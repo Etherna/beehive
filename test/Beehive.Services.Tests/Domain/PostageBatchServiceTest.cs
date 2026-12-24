@@ -320,23 +320,7 @@ namespace Etherna.Beehive.Services.Domain
             //an upload that stamped one chunk more than a batch of stamps, each chunk in a bucket of its own
             var batchCache = new PostageBatchCache(BatchOnNodeAId, new uint[PostageBuckets.BucketsSize], 20, true, NodeAId);
             using var postageBuckets = new PostageBuckets(batchCache.Buckets.ToArray());
-            var stamper = new PostageStamper(
-                new FakeSigner(),
-                new PostageStampIssuer(
-                    new PostageBatch(
-                        id: batchCache.BatchId,
-                        amount: 0,
-                        blockNumber: 0,
-                        depth: batchCache.Depth,
-                        exists: true,
-                        isImmutable: batchCache.IsImmutable,
-                        isUsable: true,
-                        label: null,
-                        ttl: TimeSpan.FromDays(3650),
-                        utilization: 0),
-                    null,
-                    postageBuckets),
-                new MemoryStampStore());
+            var stamper = NewPostageStamper(batchCache, postageBuckets);
             var stampedHashes = Enumerable.Range(0, PostageBatchService.StampsCreationBatchSize + 1)
                 .Select(i => (SwarmHash)(i.ToString("x4", CultureInfo.InvariantCulture) + new string('0', 60)))
                 .ToList();
@@ -395,6 +379,104 @@ namespace Etherna.Beehive.Services.Domain
             Assert.Equal(stampedHashes.Count, createdStamps.Count);
             Assert.Equal(stampedHashes.ToHashSet(), createdStamps.Select(s => s.ChunkHash).ToHashSet());
             Assert.All(createdStamps, s => Assert.Equal(BatchOnNodeAId, s.BatchId));
+        }
+
+        [Fact]
+        public async Task StoreStampedChunksCreatesTheStampsLeftWhenConcurrentUploadsKeepStampingItsChunks()
+        {
+            // Setup.
+            //an upload that stamped five chunks, each in the bucket of its index, on a batch with no stamp at its start
+            var batchCache = new PostageBatchCache(BatchOnNodeAId, new uint[PostageBuckets.BucketsSize], 20, true, NodeAId);
+            using var postageBuckets = new PostageBuckets(batchCache.Buckets.ToArray());
+            var stamper = NewPostageStamper(batchCache, postageBuckets);
+            var stampedHashes = Enumerable.Range(0, 5)
+                .Select(i => (SwarmHash)(i.ToString("x4", CultureInfo.InvariantCulture) + new string('0', 60)))
+                .ToList();
+            foreach (var hash in stampedHashes)
+                stamper.Stamp(hash);
+
+            //two concurrent uploads stamp one of those chunks each, counting its slot first as every upload does: one
+            //right before the stamps are created, the other once the stamps held were read, before the creation of
+            //the ones left. Another chunk has a stamp on another batch, which is not a stamp held on this one
+            var postageStamps = new InMemoryPostageStamps();
+            var otherBatchStamp = new PostageStamp(BatchOnNodeBId, stampedHashes[4], 4, 0);
+            postageStamps.Create([otherBatchStamp]);
+            var concurrentStamps = stampedHashes.Take(2)
+                .Select((hash, i) => new PostageStamp(BatchOnNodeAId, hash, (ushort)i, 0))
+                .ToList();
+            var nextConcurrentStamps = new Queue<PostageStamp>(concurrentStamps);
+            postageStamps.RepositoryMock.Setup(r => r.CreateAsync(It.IsAny<IEnumerable<PostageStamp>>(), It.IsAny<CancellationToken>()))
+                .Returns((IEnumerable<PostageStamp> stamps, CancellationToken _) =>
+                {
+                    if (nextConcurrentStamps.TryDequeue(out var concurrentStamp))
+                    {
+                        InMemoryUpdate.Apply(
+                            Builders<PostageBatchCache>.Update.Inc($"{nameof(PostageBatchCache.Buckets)}.{concurrentStamp.BucketId}", 1u),
+                            [batchCache]);
+                        postageStamps.Create([concurrentStamp]);
+                    }
+                    postageStamps.Create(stamps);
+                    return Task.CompletedTask;
+                });
+            dbContextMock.Setup(c => c.PostageStamps).Returns(postageStamps.RepositoryMock.Object);
+            Mock.Get(dbContextMock.Object.PostageBatchesCache)
+                .Setup(r => r.TryFindOneAndUpdateAsync(
+                    It.IsAny<FilterDefinition<PostageBatchCache>>(),
+                    It.IsAny<UpdateDefinition<PostageBatchCache>>(),
+                    It.IsAny<FindOneAndUpdateOptions<PostageBatchCache>>(),
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync((
+                    FilterDefinition<PostageBatchCache> _,
+                    UpdateDefinition<PostageBatchCache> update,
+                    FindOneAndUpdateOptions<PostageBatchCache> _,
+                    CancellationToken _) =>
+                {
+                    InMemoryUpdate.Apply(update, [batchCache]);
+                    return batchCache;
+                });
+
+            // Action.
+            await service.StoreStampedChunksAsync(batchCache, [], stamper);
+
+            // Assert.
+            //every chunk has one stamp: the ones of the concurrent uploads as they created them, the others created
+            //at the third attempt
+            Assert.Equal(
+                stampedHashes,
+                postageStamps.Stamps.Where(s => s.BatchId == BatchOnNodeAId).Select(s => s.ChunkHash).Order());
+            Assert.All(concurrentStamps, s => Assert.Contains(s, postageStamps.Stamps));
+            Assert.Contains(otherBatchStamp, postageStamps.Stamps);
+            //and the buckets count one slot for each stamp, the ones found held at either attempt given back
+            Assert.All(stampedHashes, (_, i) => Assert.Equal(1u, batchCache.Buckets.ElementAt(i)));
+            Assert.Equal(stampedHashes.Count, batchCache.Buckets.Sum(b => (long)b));
+        }
+
+        [Fact]
+        public async Task StoreStampedChunksThrowsTheRefusalNoStampHeldExplains()
+        {
+            // Setup.
+            var batchCache = new PostageBatchCache(BatchOnNodeAId, new uint[PostageBuckets.BucketsSize], 20, true, NodeAId);
+            using var postageBuckets = new PostageBuckets(batchCache.Buckets.ToArray());
+            var stamper = NewPostageStamper(batchCache, postageBuckets);
+            stamper.Stamp(SwarmHash.Zero);
+
+            //the db refuses the stamp with a duplicate key, while its chunk has no stamp on the batch
+            var refusal = MongoExceptions.DuplicateKeyOnInsert("postageStamps");
+            var postageStamps = new InMemoryPostageStamps();
+            postageStamps.RepositoryMock.SetupSequence(r => r.CreateAsync(It.IsAny<IEnumerable<PostageStamp>>(), It.IsAny<CancellationToken>()))
+                .ThrowsAsync(refusal);
+            dbContextMock.Setup(c => c.PostageStamps).Returns(postageStamps.RepositoryMock.Object);
+
+            // Action.
+            var exception = await Assert.ThrowsAsync<MongoWriteException>(() =>
+                service.StoreStampedChunksAsync(batchCache, [], stamper));
+
+            // Assert.
+            //thrown at once: the same creation would be refused again, with no end
+            Assert.Same(refusal, exception);
+            postageStamps.RepositoryMock.Verify(
+                r => r.CreateAsync(It.IsAny<IEnumerable<PostageStamp>>(), It.IsAny<CancellationToken>()),
+                Times.Once);
         }
 
         [Fact]
@@ -678,6 +760,28 @@ namespace Etherna.Beehive.Services.Domain
             buckets[6] = 2;
             return new PostageBatchCache(batchId, buckets, 20, true, ownerNodeId);
         }
+
+        /// <summary>
+        /// The stamper of an upload on the cached batch, issuing its stamps on the buckets given
+        /// </summary>
+        private static PostageStamper NewPostageStamper(PostageBatchCache batchCache, PostageBuckets postageBuckets) =>
+            new(
+                new FakeSigner(),
+                new PostageStampIssuer(
+                    new PostageBatch(
+                        id: batchCache.BatchId,
+                        amount: 0,
+                        blockNumber: 0,
+                        depth: batchCache.Depth,
+                        exists: true,
+                        isImmutable: batchCache.IsImmutable,
+                        isUsable: true,
+                        label: null,
+                        ttl: TimeSpan.FromDays(3650),
+                        utilization: 0),
+                    null,
+                    postageBuckets),
+                new MemoryStampStore());
 
         private static async Task<double[]> ReadCountersAsync(params string[] series)
         {

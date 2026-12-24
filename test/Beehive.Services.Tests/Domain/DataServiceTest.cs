@@ -25,6 +25,7 @@ using Etherna.SwarmSdk.Hashing.Postage;
 using Etherna.SwarmSdk.Hashing.Signer;
 using Etherna.SwarmSdk.Models;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using System;
 using System.Collections.Generic;
@@ -33,7 +34,6 @@ using System.Linq.Expressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
-using PostageStamp = Etherna.Beehive.Domain.Models.PostageStamp;
 
 namespace Etherna.Beehive.Services.Domain
 {
@@ -51,7 +51,10 @@ namespace Etherna.Beehive.Services.Domain
         private readonly InMemoryBeehiveDb db = new();
         private readonly CapturingLogger<DataService> logger = new();
         private readonly Mock<IPinService> pinServiceMock = new();
+        private readonly PostageBatchCache postageBatchCache = new(BatchId, new uint[PostageBuckets.BucketsSize], 17, false, NodeId);
+        private readonly Mock<IRepository<PostageBatchCache, string>> postageBatchesCacheMock = new();
         private readonly Mock<IPostageBatchService> postageBatchServiceMock = new();
+        private readonly InMemoryPostageStamps postageStamps = new();
         private readonly Mock<IPushChunksSignaler> pushChunksSignalerMock = new();
         private readonly DataService service;
 
@@ -59,25 +62,24 @@ namespace Etherna.Beehive.Services.Domain
         public DataServiceTest()
         {
             // A batch cache knowing one batch, free to lock and usable on its node: an upload on it reaches the chunk store.
-            var cachedBatches = new List<PostageBatchCache>
-            {
-                new(BatchId, new uint[PostageBuckets.BucketsSize], 17, false, NodeId)
-            };
-            var postageBatchesCacheMock = new Mock<IRepository<PostageBatchCache, string>>();
+            // Each lookup answers its own copy of the batch, as a document read from the db: an update of the stored
+            // one doesn't change the batch an upload read at its start.
             postageBatchesCacheMock.Setup(r => r.TryFindOneAsync(
                     It.IsAny<Expression<Func<PostageBatchCache, bool>>>(),
                     It.IsAny<CancellationToken>()))
                 .ReturnsAsync((Expression<Func<PostageBatchCache, bool>> predicate, CancellationToken _) =>
-                    cachedBatches.AsQueryable().FirstOrDefault(predicate));
-            var postageStampsMock = new Mock<IRepository<PostageStamp, string>>();
-            postageStampsMock.Setup(r => r.QueryElementsAsync(
-                    It.IsAny<Func<IQueryable<PostageStamp>, Task<List<PostageStamp>>>>(),
-                    null))
-                .Returns((Func<IQueryable<PostageStamp>, Task<List<PostageStamp>>> query, AggregateOptions? _) =>
-                    query(InMemoryQueryable.Of(new List<PostageStamp>())));
+                    new[]
+                    {
+                        new PostageBatchCache(
+                            postageBatchCache.BatchId,
+                            postageBatchCache.Buckets.ToArray(),
+                            postageBatchCache.Depth,
+                            postageBatchCache.IsImmutable,
+                            postageBatchCache.OwnerNodeId)
+                    }.AsQueryable().FirstOrDefault(predicate));
             db.DbContextMock.Setup(c => c.ChunkPushQueue).Returns(chunkPushQueueMock.Object);
             db.DbContextMock.Setup(c => c.PostageBatchesCache).Returns(postageBatchesCacheMock.Object);
-            db.DbContextMock.Setup(c => c.PostageStamps).Returns(postageStampsMock.Object);
+            db.DbContextMock.Setup(c => c.PostageStamps).Returns(postageStamps.RepositoryMock.Object);
 
             // The batch lock is granted: the lookup runs inside it.
             postageBatchServiceMock.Setup(s => s.AcquireLockAsync(It.IsAny<PostageBatchId>(), It.IsAny<bool>()))
@@ -446,6 +448,66 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         [Fact]
+        public async Task UploadSharingAChunkWithAConcurrentUploadOfItsBatchSucceedsAndStampsItOnce()
+        {
+            // Setup.
+            //the stamps are recorded by the real service, on a db that refuses a second stamp of a chunk on its batch
+            //and applies the updates of the buckets
+            var postageBatchService = new PostageBatchService(
+                new Mock<IBeeNodeLiveManager>().Object,
+                db.DbContext,
+                NullLogger<PostageBatchService>.Instance);
+            postageBatchServiceMock.Setup(s => s.StoreStampedChunksAsync(
+                    It.IsAny<PostageBatchCache>(),
+                    It.IsAny<HashSet<SwarmHash>>(),
+                    It.IsAny<IPostageStamper>()))
+                .Returns(postageBatchService.StoreStampedChunksAsync);
+            postageBatchesCacheMock.Setup(r => r.TryFindOneAndUpdateAsync(
+                    It.IsAny<FilterDefinition<PostageBatchCache>>(),
+                    It.IsAny<UpdateDefinition<PostageBatchCache>>(),
+                    It.IsAny<FindOneAndUpdateOptions<PostageBatchCache>>(),
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync((
+                    FilterDefinition<PostageBatchCache> _,
+                    UpdateDefinition<PostageBatchCache> update,
+                    FindOneAndUpdateOptions<PostageBatchCache> _,
+                    CancellationToken _) =>
+                {
+                    InMemoryUpdate.Apply(update, [postageBatchCache]);
+                    return postageBatchCache;
+                });
+            List<PushingChunkRef> queuedRefs = [];
+            chunkPushQueueMock.Setup(r => r.CreateAsync(It.IsAny<IEnumerable<PushingChunkRef>>(), It.IsAny<CancellationToken>()))
+                .Callback((IEnumerable<PushingChunkRef> refs, CancellationToken _) => queuedRefs.AddRange(refs))
+                .Returns(Task.CompletedTask);
+            var sharedChunk = NewChunk(0);
+            var firstUploadChunk = NewChunk(1);
+            var secondUploadChunk = NewChunk(2);
+
+            // Action.
+            //the second upload starts, reading the stamps of the batch, and waits before its chunks: the first one
+            //runs whole meanwhile, and records its stamps
+            var firstUploadEnded = new TaskCompletionSource();
+            var secondUpload = UploadAsync([sharedChunk, secondUploadChunk], firstUploadEnded.Task);
+            await UploadAsync([sharedChunk, firstUploadChunk], Task.CompletedTask);
+            firstUploadEnded.SetResult();
+            await secondUpload;
+
+            // Assert.
+            //every chunk has one stamp, the shared one too, and the buckets count one slot for each stamp
+            Assert.Equal(
+                new[] { sharedChunk.Hash, firstUploadChunk.Hash, secondUploadChunk.Hash }.Select(h => h.ToString()).Order(),
+                postageStamps.Stamps.Select(s => s.ChunkHash.ToString()).Order());
+            Assert.All(postageStamps.Stamps, s => Assert.Equal(BatchId, s.BatchId));
+            Assert.Equal(3L, postageBatchCache.Buckets.Sum(b => (long)b));
+            Assert.All(postageStamps.Stamps, s => Assert.Equal(1u, postageBatchCache.Buckets.ElementAt(s.BucketId)));
+            //the chunks of both uploads are queued for the push
+            Assert.Equal(
+                new[] { sharedChunk.Hash, firstUploadChunk.Hash, sharedChunk.Hash, secondUploadChunk.Hash }.Select(h => h.ToString()).Order(),
+                queuedRefs.Select(r => r.Hash.ToString()).Order());
+        }
+
+        [Fact]
         public async Task UploadStopsItsChunkingAtTheLossOfTheBatchLockAndRecordsNothing()
         {
             // Setup.
@@ -483,11 +545,32 @@ namespace Etherna.Beehive.Services.Domain
         }
 
         // Helpers.
-        private static SwarmCac NewChunk()
+        private static SwarmCac NewChunk(byte firstByte = 0)
         {
-            var spanData = SwarmCac.BuildFromData(SwarmHash.Zero, Enumerable.Range(0, 42).Select(i => (byte)i).ToArray()).SpanData;
+            var spanData = SwarmCac.BuildFromData(SwarmHash.Zero, Enumerable.Range(firstByte, 42).Select(i => (byte)i).ToArray()).SpanData;
             return new SwarmCac(new SwarmChunkBmt().Hash(spanData), spanData);
         }
+
+        /// <summary>
+        /// Upload the chunks on the batch, stamping each one, once the gate opens: by then the upload read the stamps
+        /// of the batch
+        /// </summary>
+        private Task<SwarmReference> UploadAsync(SwarmCac[] chunks, Task chunkingGate) =>
+            service.UploadAsync(
+                BatchId,
+                null,
+                false,
+                false,
+                async (chunkStore, postageStamper, cancellationToken) =>
+                {
+                    await chunkingGate;
+                    foreach (var chunk in chunks)
+                    {
+                        postageStamper.Stamp(chunk.Hash);
+                        await chunkStore.AddAsync(chunk, cancellationToken);
+                    }
+                    return new SwarmReference(chunks[^1].Hash, null);
+                });
 
         private Task<SwarmReference> UploadPinnedAsync(SwarmCac chunk) =>
             service.UploadAsync(

@@ -22,7 +22,7 @@ namespace Etherna.Beehive.Services.Extensions
 {
     /*
      * Always group similar log delegates by type, always use incremental event ids.
-     * Last event id is: 105
+     * Last event id is: 106
      */
     public static class LoggerExtensions
     {
@@ -93,6 +93,12 @@ namespace Etherna.Beehive.Services.Extensions
                 LogLevel.Debug,
                 new EventId(64, nameof(PostageBatchPushesDeferredOnNodeNotAlive)),
                 "Pushes of Postage Batch with Id {PostageBatchId} deferred: its owner node {NodeId} is not alive");
+
+        private static readonly Action<ILogger, int, PostageBatchId, Exception> _postageStampsHeldAlready =
+            LoggerMessage.Define<int, PostageBatchId>(
+                LogLevel.Debug,
+                new EventId(106, nameof(PostageStampsHeldAlready)),
+                "{StampsCount} chunks of Postage Batch with Id {PostageBatchId} were stamped meanwhile by a concurrent upload: they keep those stamps, and their slots are counted once");
 
         private static readonly Action<ILogger, SwarmHash, Exception> _succededToPushCac =
             LoggerMessage.Define<SwarmHash>(
@@ -916,6 +922,9 @@ namespace Etherna.Beehive.Services.Extensions
 
         public static void PostageBatchToppedUp(this ILogger logger, PostageBatchId batchId, string nodeId, BzzValue amount, EthTxHash txHash) =>
             _postageBatchToppedUp(logger, batchId, nodeId, amount, txHash, null!);
+
+        public static void PostageStampsHeldAlready(this ILogger logger, PostageBatchId batchId, int stampsCount) =>
+            _postageStampsHeldAlready(logger, stampsCount, batchId, null!);
 
         public static void PushChunksBackgroundServiceStarted(this ILogger logger) =>
             _pushChunksBackgroundServiceStarted(logger, null!);
