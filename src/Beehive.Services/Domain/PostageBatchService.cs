@@ -15,6 +15,7 @@
 using Etherna.Beehive.Domain.Exceptions;
 using Etherna.Beehive.Domain.Models;
 using Etherna.Beehive.Persistence;
+using Etherna.Beehive.Persistence.Extensions;
 using Etherna.Beehive.Services.Extensions;
 using Etherna.Beehive.Services.Metrics;
 using Etherna.Beehive.Services.Utilities;
@@ -234,17 +235,61 @@ namespace Etherna.Beehive.Services.Domain
                     Builders<PostageBatchCache>.Update.Combine(updates),
                     new FindOneAndUpdateOptions<PostageBatchCache>());
 
-            // Add new postage stamps, in bounded batches.
+            // Add new postage stamps, in bounded batches. A concurrent upload on the batch can have stamped some of
+            // the chunks meanwhile: the unique index then refuses the whole creation. The chunks of it that have a
+            // stamp already are read, and the creation is tried again without them, so each attempt has fewer stamps
+            // than the one before. A refusal with none of its chunks stamped would be refused the same way forever:
+            // it is thrown.
+            var batchId = postageBatchCache.BatchId;
             var newPostageStamps = newPostageStamper.StampStore.GetItems()
                 .Where(s => !stampedChunkHashesCache.Contains(s.ChunkHash))
                 .Select(s => new PostageStamp(
-                    postageBatchCache.BatchId,
+                    batchId,
                     s.ChunkHash,
                     s.BucketIndex.BucketId,
                     s.BucketIndex.BucketCounter));
+            List<PostageStamp> heldStamps = [];
             foreach (var stamps in newPostageStamps.Chunk(StampsCreationBatchSize))
-                using (dbContext.StartTransientModelsScope()) //the stamps of a batch leave the db context with it
-                    await dbContext.PostageStamps.CreateAsync(stamps);
+            {
+                var missingStamps = stamps;
+                while (missingStamps.Length > 0)
+                {
+                    try
+                    {
+                        using (dbContext.StartTransientModelsScope()) //the stamps of a batch leave the db context with it
+                            await dbContext.PostageStamps.CreateAsync(missingStamps);
+                        break;
+                    }
+                    catch (Exception e) when (e.IsDuplicateKeyFailure())
+                    {
+                        var refusedHashes = missingStamps.Select(s => s.ChunkHash).ToArray();
+                        var heldHashes = (await dbContext.PostageStamps.QueryElementsAsync(elements =>
+                            elements.Where(s => s.BatchId == batchId && refusedHashes.Contains(s.ChunkHash))
+                                .Select(s => s.ChunkHash)
+                                .ToListAsync())).ToHashSet();
+                        var notHeldStamps = missingStamps.Where(s => !heldHashes.Contains(s.ChunkHash)).ToArray();
+                        if (notHeldStamps.Length == missingStamps.Length)
+                            throw;
+
+                        heldStamps.AddRange(missingStamps.Where(s => heldHashes.Contains(s.ChunkHash)));
+                        missingStamps = notHeldStamps;
+                    }
+                }
+            }
+
+            // Give back the slots counted for the stamps held already: the uploads that created them count theirs.
+            if (heldStamps.Count > 0)
+            {
+                await dbContext.PostageBatchesCache.TryFindOneAndUpdateAsync(
+                    Builders<PostageBatchCache>.Filter.Eq(m => m.BatchId, batchId),
+                    Builders<PostageBatchCache>.Update.Combine(heldStamps
+                        .GroupBy(s => s.BucketId)
+                        .Select(bucketStamps => Builders<PostageBatchCache>.Update.Inc(
+                            $"{nameof(PostageBatchCache.Buckets)}.{bucketStamps.Key}",
+                            -bucketStamps.Count()))),
+                    new FindOneAndUpdateOptions<PostageBatchCache>());
+                logger.PostageStampsHeldAlready(batchId, heldStamps.Count);
+            }
         }
 
         public async Task<EthTxHash> TopUpPostageBatchAsync(
